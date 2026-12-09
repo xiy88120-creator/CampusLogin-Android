@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -23,7 +27,13 @@ jobs:
 
       - name: Ensure Android SDK 35 and Accept Licenses
         run: |
-          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKMANAGER="$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found under $SDK_ROOT"
+            exit 1
+          fi
+          echo "Using sdkmanager: $SDKMANAGER"
           yes | "$SDKMANAGER" --licenses > /dev/null || true
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
 
@@ -36,7 +46,9 @@ jobs:
         run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Prepare APK filename
-        run: cp app/build/outputs/apk/debug/app-debug.apk CampusLogin-debug.apk
+        run: |
+          ls -lh app/build/outputs/apk/debug/
+          cp app/build/outputs/apk/debug/app-debug.apk CampusLogin-debug.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -57,4 +69,5 @@ jobs:
 
             点击下方 **CampusLogin-debug.apk** 即可直接下载安装。
           files: CampusLogin-debug.apk
+          overwrite_files: true
           make_latest: true

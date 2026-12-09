@@ -299,8 +299,9 @@ class MainActivity : AppCompatActivity() {
     private fun formatWifiHeaderLine(status: NetworkStatus): String {
         if (!status.hasWifi) return "Wi-Fi IP: 未连接"
         val gwPart = status.gateway?.let { " · 网关 $it" }.orEmpty()
+        val speedPart = if (status.isOnline) " · ${status.speedLabel}" else ""
         val vpnPart = if (status.isVpnActive) " · 旁路VPN" else ""
-        return "IP: ${status.localIp}$gwPart$vpnPart"
+        return "IP: ${status.localIp}$gwPart$speedPart$vpnPart"
     }
 
     private fun runNetworkCheck(silent: Boolean, triggerAutoLoginIfNeeded: Boolean) {
@@ -314,6 +315,8 @@ class MainActivity : AppCompatActivity() {
                 when {
                     !status.hasWifi -> {
                         binding.btnWifiPanel.visibility = View.VISIBLE
+                        credentialStore.updateLastResult("未连Wi-Fi", false, "--")
+                        CampusWidgetProvider.refreshAllWidgets(this@MainActivity)
                         applyStatus(
                             badge = "未连 Wi-Fi",
                             bgRes = R.color.status_neutral_bg,
@@ -324,18 +327,20 @@ class MainActivity : AppCompatActivity() {
 
                     status.isOnline -> {
                         binding.btnWifiPanel.visibility = View.GONE
-                        credentialStore.updateLastResult("已在线", true)
+                        credentialStore.updateLastResult("已连接", true, status.speedLabel)
                         CampusWidgetProvider.refreshAllWidgets(this@MainActivity)
                         applyStatus(
                             badge = "已在线",
                             bgRes = R.color.status_online_bg,
                             fgRes = R.color.status_online_fg,
-                            detail = "当前 Wi-Fi 已正常连通互联网。"
+                            detail = "当前 Wi-Fi 已正常连通互联网（${status.speedLabel}）。"
                         )
                     }
 
                     else -> {
                         binding.btnWifiPanel.visibility = View.GONE
+                        credentialStore.updateLastResult("未连接", false, "--")
+                        CampusWidgetProvider.refreshAllWidgets(this@MainActivity)
                         val portalHint = status.detectedPortalHost?.let {
                             "检测到认证网关：$it，点击下方按钮即可一键认证。"
                         } ?: "当前 Wi-Fi 尚未放行外网，点击下方按钮尝试认证。"

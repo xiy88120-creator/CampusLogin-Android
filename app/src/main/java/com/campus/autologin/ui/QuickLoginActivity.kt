@@ -47,9 +47,15 @@ class QuickLoginActivity : AppCompatActivity() {
             try {
                 val engine = CampusLoginEngine(applicationContext)
                 val result = engine.login(config = config, sourceTag = sourceTag)
+                val last = store.loadLastResult()
+                val toastText = if (last.isConnected && last.speedLabel != "--") {
+                    "${last.statusLabel} · ${last.speedLabel}"
+                } else {
+                    result.detailMessage
+                }
                 Toast.makeText(
                     applicationContext,
-                    result.detailMessage,
+                    toastText,
                     Toast.LENGTH_SHORT
                 ).show()
             } finally {

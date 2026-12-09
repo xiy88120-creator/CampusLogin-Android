@@ -7,15 +7,16 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
+import androidx.core.content.ContextCompat
 import com.campus.autologin.R
+import com.campus.autologin.core.WifiNetworkResolver
 import com.campus.autologin.data.SecureCredentialStore
 import com.campus.autologin.ui.QuickLoginActivity
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /**
- * 2x1 桌面快捷微件：零后台耗电，点击即刻触发一次直连认证。
+ * 横向 1x2 桌面快捷微件：
+ * - 左侧 Wi-Fi 图标亮/暗直观表示已连接 / 未连接
+ * - 右侧仅展示连接状态与网速（如「已连接」「866 Mbps」或「2.4 MB/s」）
  */
 class CampusWidgetProvider : AppWidgetProvider() {
 
@@ -24,12 +25,44 @@ class CampusWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray
     ) {
+        syncFromLocalSnapshot(context)
         for (appWidgetId in appWidgetIds) {
             updateWidget(context, appWidgetManager, appWidgetId)
         }
     }
 
     companion object {
+        fun syncFromLocalSnapshot(context: Context) {
+            val resolver = WifiNetworkResolver(context)
+            val store = SecureCredentialStore(context)
+            val snapshot = resolver.inspectLocalWifiSnapshot()
+            val last = store.loadLastResult()
+
+            when {
+                snapshot.hasWifi && snapshot.isValidated -> {
+                    val keepRecentSpeed = last.isConnected &&
+                        last.speedLabel != "--" &&
+                        (System.currentTimeMillis() - last.updatedAtMillis) < 10_000L
+                    val speed = if (keepRecentSpeed) {
+                        last.speedLabel
+                    } else {
+                        resolver.formatFallbackSpeedLabel(snapshot.linkSpeedMbps)
+                    }
+                    store.updateLastResult("已连接", true, speed)
+                }
+
+                snapshot.hasWifi -> {
+                    store.updateLastResult("未连接", false, "--")
+                }
+
+                else -> {
+                    if (!last.isConnected || (System.currentTimeMillis() - last.updatedAtMillis) > 5_000L) {
+                        store.updateLastResult("未连Wi-Fi", false, "--")
+                    }
+                }
+            }
+        }
+
         fun refreshAllWidgets(context: Context) {
             val appContext = context.applicationContext
             val manager = AppWidgetManager.getInstance(appContext) ?: return
@@ -47,22 +80,17 @@ class CampusWidgetProvider : AppWidgetProvider() {
             appWidgetId: Int
         ) {
             val store = SecureCredentialStore(context)
-            val config = store.loadConfig()
             val last = store.loadLastResult()
 
-            val title = if (config.username.isNotBlank()) {
-                "校园网 · ${config.username}"
+            val iconRes = if (last.isConnected) {
+                R.drawable.ic_widget_wifi_on
             } else {
-                context.getString(R.string.app_name)
+                R.drawable.ic_widget_wifi_off
             }
-
-            val timePart = if (last.updatedAtMillis > 0L) {
-                " · " + SimpleDateFormat("HH:mm", Locale.getDefault())
-                    .format(Date(last.updatedAtMillis))
-            } else {
-                ""
-            }
-            val statusText = "${last.shortStatus}$timePart"
+            val statusColor = ContextCompat.getColor(
+                context,
+                if (last.isConnected) R.color.text_primary else R.color.text_secondary
+            )
 
             val clickIntent = Intent(context, QuickLoginActivity::class.java).apply {
                 action = QuickLoginActivity.ACTION_QUICK_LOGIN
@@ -77,8 +105,10 @@ class CampusWidgetProvider : AppWidgetProvider() {
             )
 
             val views = RemoteViews(context.packageName, R.layout.appwidget_campus_login).apply {
-                setTextViewText(R.id.tvWidgetTitle, title)
-                setTextViewText(R.id.tvWidgetStatus, statusText)
+                setImageViewResource(R.id.ivWidgetIcon, iconRes)
+                setTextViewText(R.id.tvWidgetStatus, last.statusLabel)
+                setTextColor(R.id.tvWidgetStatus, statusColor)
+                setTextViewText(R.id.tvWidgetSpeed, last.speedLabel)
                 setOnClickPendingIntent(R.id.widgetRoot, pendingIntent)
             }
 

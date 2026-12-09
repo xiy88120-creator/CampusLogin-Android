@@ -223,18 +223,20 @@ class SecureCredentialStore(context: Context) {
         }
     }
 
-    fun updateLastResult(shortStatus: String, isSuccess: Boolean) {
+    fun updateLastResult(statusLabel: String, isConnected: Boolean, speedLabel: String) {
         prefs.edit()
-            .putString(KEY_LAST_STATUS_LABEL, shortStatus)
-            .putBoolean(KEY_LAST_STATUS_OK, isSuccess)
+            .putString(KEY_LAST_STATUS_LABEL, statusLabel)
+            .putBoolean(KEY_LAST_STATUS_OK, isConnected)
+            .putString(KEY_LAST_SPEED_LABEL, speedLabel)
             .putLong(KEY_LAST_STATUS_TIME, System.currentTimeMillis())
             .apply()
     }
 
     fun loadLastResult(): LastResultState {
         return LastResultState(
-            shortStatus = prefs.getString(KEY_LAST_STATUS_LABEL, "点击认证") ?: "点击认证",
-            isSuccess = prefs.getBoolean(KEY_LAST_STATUS_OK, false),
+            statusLabel = prefs.getString(KEY_LAST_STATUS_LABEL, "未连接") ?: "未连接",
+            isConnected = prefs.getBoolean(KEY_LAST_STATUS_OK, false),
+            speedLabel = prefs.getString(KEY_LAST_SPEED_LABEL, "--") ?: "--",
             updatedAtMillis = prefs.getLong(KEY_LAST_STATUS_TIME, 0L)
         )
     }
@@ -307,6 +309,7 @@ class SecureCredentialStore(context: Context) {
         private const val KEY_AUTO_LOGIN_ON_OPEN = "auto_login_on_open"
         private const val KEY_LAST_STATUS_LABEL = "last_status_label"
         private const val KEY_LAST_STATUS_OK = "last_status_ok"
+        private const val KEY_LAST_SPEED_LABEL = "last_speed_label"
         private const val KEY_LAST_STATUS_TIME = "last_status_time"
     }
 }

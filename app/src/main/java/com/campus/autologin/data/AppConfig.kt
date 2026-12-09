@@ -6,8 +6,9 @@ data class AccountProfile(
 )
 
 data class LastResultState(
-    val shortStatus: String = "点击认证",
-    val isSuccess: Boolean = false,
+    val statusLabel: String = "未连接",
+    val isConnected: Boolean = false,
+    val speedLabel: String = "--",
     val updatedAtMillis: Long = 0L
 )
 

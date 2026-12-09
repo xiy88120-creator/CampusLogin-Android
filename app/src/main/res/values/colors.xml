@@ -16,4 +16,7 @@
     <color name="status_error_fg">#C5221F</color>
     <color name="status_neutral_bg">#E8EEF5</color>
     <color name="status_neutral_fg">#3C4858</color>
+
+    <color name="widget_icon_off_bg">#E2E6EE</color>
+    <color name="widget_icon_off_fg">#8B95A7</color>
 </resources>

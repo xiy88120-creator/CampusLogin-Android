@@ -339,6 +339,7 @@ class CampusLoginEngine(context: Context) {
         val rounds = if (methods.size > 1) 2 else maxAttempts.coerceIn(1, 5)
         val startMs = System.currentTimeMillis()
         var total = 0
+        var winningMethod: AuthStrategyMode? = null
 
         outer@ for (round in 1..rounds) {
             for (method in methods) {
@@ -367,23 +368,65 @@ class CampusLoginEngine(context: Context) {
 
                 if (lastResult is LoginResult.Success) {
                     credentialStore.recordWinningMethod(method, System.currentTimeMillis() - startMs)
+                    winningMethod = method
                     break@outer
                 }
-                // 账号密码错/欠费/安全拦截：换方法无意义，立即停止
-                val fatal = lastResult is LoginResult.UntrustedPortal ||
-                    (lastResult is LoginResult.Failed && isFatalFailure(lastResult.detailMessage))
-                if (fatal) break@outer
+                if (lastResult is LoginResult.UntrustedPortal) break@outer
 
-                // 失败后先探活：有些网关已放行但回包异常
-                if (testOnlineLatency(currentWifi.network, latestConfig, allowedRegex).also { finalLatency = it } > 0) {
+                // 失败后先探活：有些网关已放行但回包异常（或提示"用户已在线"）
+                val probeLatency = testOnlineLatency(currentWifi.network, latestConfig, allowedRegex)
+                if (probeLatency > 0) {
+                    finalLatency = probeLatency
                     refreshAndroidConnectivity(currentWifi.network)
                     credentialStore.recordWinningMethod(method, System.currentTimeMillis() - startMs)
                     logStore.append("[$sourceTag] 【成功】探活确认已放行（方法${method.stepIndex}）。")
                     lastResult = LoginResult.Success
+                    winningMethod = method
                     break@outer
                 }
+                // 账号密码错/欠费/设备数满：换方法无意义，立即停止
+                if (lastResult is LoginResult.Failed && isFatalFailure(lastResult.detailMessage)) break@outer
+
                 logStore.append("[$sourceTag] 方法${method.stepIndex}未成功：${lastResult.shortStatus}，自动切换下一方法...")
                 delay(if (lastResult is LoginResult.PortalNotReady || lastResult is LoginResult.PortalNotReadyBadDhcp) RETRY_DELAY_MS else 300L)
+            }
+        }
+
+        // 认证后稳定性复核：部分网关先放行再踢下线，1.5 秒后复查，掉线则用同一方法自动补登一次
+        val winner = winningMethod
+        if (lastResult is LoginResult.Success && winner != null) {
+            delay(POST_LOGIN_VERIFY_DELAY_MS)
+            val verify = testOnlineLatency(wifi.network, config, allowedRegex)
+            if (verify > 0) {
+                finalLatency = verify
+            } else {
+                logStore.append("[$sourceTag] 认证后复核发现掉线，自动补登（方法${winner.stepIndex}）...")
+                val retryWifi = wifiResolver.refreshIpv4(wifi.network)?.let { wifi.copy(ipv4 = it) } ?: wifi
+                val retry = executeSingleAttempt(
+                    wifi = retryWifi,
+                    config = credentialStore.loadConfig().copy(
+                        username = config.username,
+                        password = config.password,
+                        allowedPortalRegex = config.allowedPortalRegex
+                    ),
+                    allowedRegex = allowedRegex,
+                    sourceTag = sourceTag,
+                    attempt = 1,
+                    totalAttempts = 1,
+                    method = winner
+                )
+                val again = testOnlineLatency(wifi.network, config, allowedRegex)
+                if (again > 0) {
+                    finalLatency = again
+                    logStore.append("[$sourceTag] 补登成功，连接已稳定。")
+                } else {
+                    lastResult = if (retry.first is LoginResult.Success) {
+                        LoginResult.Failed("认证成功但网关随即断开，请稍后重试或检查是否设备数超限")
+                    } else {
+                        retry.first
+                    }
+                    finalLatency = -1
+                }
             }
         }
 
@@ -893,6 +936,7 @@ class CampusLoginEngine(context: Context) {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         private const val DEFAULT_MAX_ATTEMPTS = 3
         private const val RETRY_DELAY_MS = 1200L
+        private const val POST_LOGIN_VERIFY_DELAY_MS = 1500L
         private const val FALLBACK_MAC = "00:00:00:00:00:00"
         private val ERROR_REGEX = Regex(""""error"\s*:\s*"([^"]+)"""")
         private val META_REFRESH_REGEX = Regex(

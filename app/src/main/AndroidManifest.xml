@@ -41,6 +41,11 @@
                 <action android:name="com.campus.autologin.ACTION_QUICK_LOGIN" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            <!-- 系统检测到门禁时弹出「登录到 WLAN 网络」通知，点击即可由本 App 自动认证 -->
+            <intent-filter>
+                <action android:name="android.net.conn.CAPTIVE_PORTAL" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
 
         <service

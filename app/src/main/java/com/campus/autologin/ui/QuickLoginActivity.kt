@@ -1,6 +1,8 @@
 package com.campus.autologin.ui
 
 import android.content.Intent
+import android.net.CaptivePortal
+import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -26,7 +28,16 @@ class QuickLoginActivity : AppCompatActivity() {
         binding = ActivityQuickLoginBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        val sourceTag = intent?.getStringExtra(EXTRA_SOURCE_TAG) ?: "快捷方式"
+        val isCaptiveSignIn = intent?.action == ConnectivityManager.ACTION_CAPTIVE_PORTAL_SIGN_IN
+        @Suppress("DEPRECATION")
+        val captivePortal: CaptivePortal? = if (isCaptiveSignIn) {
+            runCatching {
+                intent?.getParcelableExtra<CaptivePortal>(ConnectivityManager.EXTRA_CAPTIVE_PORTAL)
+            }.getOrNull()
+        } else {
+            null
+        }
+        val sourceTag = if (isCaptiveSignIn) "系统门禁通知" else intent?.getStringExtra(EXTRA_SOURCE_TAG) ?: "快捷方式"
         val store = SecureCredentialStore(applicationContext)
         val config = store.loadConfig()
 
@@ -63,6 +74,17 @@ class QuickLoginActivity : AppCompatActivity() {
                     toastText,
                     Toast.LENGTH_SHORT
                 ).show()
+
+                if (result is LoginResult.Success || result is LoginResult.AlreadyOnline) {
+                    // 告知系统门禁已通过：立即消除「无法访问互联网」，防止自动切到流量
+                    runCatching { captivePortal?.reportCaptivePortalDismissed() }
+                } else if (isCaptiveSignIn && result !is LoginResult.NoWifi) {
+                    startActivity(
+                        Intent(this@QuickLoginActivity, MainActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                        }
+                    )
+                }
 
                 if (result is LoginResult.NoWifi || result is LoginResult.PortalNotReadyBadDhcp) {
                     openWifiPanel()

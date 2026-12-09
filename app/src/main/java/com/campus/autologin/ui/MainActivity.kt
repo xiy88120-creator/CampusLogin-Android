@@ -1,0 +1,372 @@
+package com.campus.autologin.ui
+
+import android.app.StatusBarManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.drawable.Icon
+import android.os.Build
+import android.os.Bundle
+import android.view.LayoutInflater
+import android.view.View
+import android.widget.Toast
+import androidx.activity.enableEdgeToEdge
+import androidx.annotation.ColorRes
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.lifecycleScope
+import com.campus.autologin.R
+import com.campus.autologin.core.CampusLoginEngine
+import com.campus.autologin.core.LoginResult
+import com.campus.autologin.data.AppConfig
+import com.campus.autologin.data.LogStore
+import com.campus.autologin.data.SecureCredentialStore
+import com.campus.autologin.databinding.ActivityMainBinding
+import com.campus.autologin.databinding.DialogAdvancedSettingsBinding
+import com.campus.autologin.tile.CampusLoginTileService
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.launch
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityMainBinding
+    private lateinit var credentialStore: SecureCredentialStore
+    private lateinit var logStore: LogStore
+    private lateinit var loginEngine: CampusLoginEngine
+
+    private var currentConfig: AppConfig = AppConfig()
+    private var isBusy = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        applySystemBarInsets()
+
+        credentialStore = SecureCredentialStore(this)
+        logStore = LogStore(this)
+        loginEngine = CampusLoginEngine(this)
+
+        loadSavedConfigToUi()
+        setupListeners()
+        setupTileCard()
+        refreshLogsView()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshLogsView()
+        if (!isBusy) {
+            runNetworkCheck(silent = true)
+        }
+    }
+
+    private fun applySystemBarInsets() {
+        val baseTop = binding.rootScroll.paddingTop
+        val baseBottom = binding.rootScroll.paddingBottom
+        ViewCompat.setOnApplyWindowInsetsListener(binding.rootScroll) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            view.setPadding(
+                view.paddingLeft,
+                baseTop + bars.top,
+                view.paddingRight,
+                baseBottom + bars.bottom
+            )
+            insets
+        }
+    }
+
+    private fun loadSavedConfigToUi() {
+        currentConfig = credentialStore.loadConfig()
+        binding.etUsername.setText(currentConfig.username)
+        binding.etPassword.setText(currentConfig.password)
+    }
+
+    private fun collectConfigFromUi(): AppConfig {
+        return currentConfig.copy(
+            username = binding.etUsername.text?.toString()?.trim().orEmpty(),
+            password = binding.etPassword.text?.toString()?.trim().orEmpty()
+        )
+    }
+
+    private fun setupListeners() {
+        binding.btnLogin.setOnClickListener {
+            if (isBusy) return@setOnClickListener
+            val config = collectConfigFromUi()
+            if (!config.hasCredentials) {
+                showToast("请先输入校园网账号和密码")
+                return@setOnClickListener
+            }
+            currentConfig = config
+            credentialStore.saveConfig(config)
+            runLogin(config)
+        }
+
+        binding.btnCheck.setOnClickListener {
+            if (isBusy) return@setOnClickListener
+            runNetworkCheck(silent = false)
+        }
+
+        binding.btnSave.setOnClickListener {
+            val config = collectConfigFromUi()
+            if (!config.hasCredentials) {
+                showToast("账号和密码不能为空")
+                return@setOnClickListener
+            }
+            currentConfig = config
+            credentialStore.saveConfig(config)
+            logStore.append("[配置] 账号与加密密码已更新。")
+            refreshLogsView()
+            showToast("凭据已加密保存")
+        }
+
+        binding.btnAdvanced.setOnClickListener {
+            showAdvancedDialog()
+        }
+
+        binding.btnCopyLogs.setOnClickListener {
+            val text = logStore.getFormattedText()
+            if (text.isBlank()) {
+                showToast("暂无日志可复制")
+                return@setOnClickListener
+            }
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("CampusLoginLogs", text))
+            showToast("已复制运行日志")
+        }
+
+        binding.btnClearLogs.setOnClickListener {
+            logStore.clear()
+            refreshLogsView()
+            showToast("日志已清空")
+        }
+    }
+
+    private fun setupTileCard() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            binding.btnAddTile.visibility = View.VISIBLE
+            binding.btnAddTile.setOnClickListener {
+                requestAddQuickSettingsTile()
+            }
+        } else {
+            binding.btnAddTile.visibility = View.GONE
+            binding.tvTileDesc.text =
+                "${getString(R.string.tile_desc)}\n\n${getString(R.string.tile_manual_hint)}"
+        }
+    }
+
+    private fun requestAddQuickSettingsTile() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val statusBarManager = getSystemService(StatusBarManager::class.java) ?: return
+        statusBarManager.requestAddTileService(
+            ComponentName(this, CampusLoginTileService::class.java),
+            getString(R.string.tile_label),
+            Icon.createWithResource(this, R.drawable.ic_tile_wifi),
+            mainExecutor
+        ) { result ->
+            when (result) {
+                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED ->
+                    showToast("已添加「校园网联网」到下拉快捷开关")
+
+                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED ->
+                    showToast("快捷开关已在下拉面板中")
+
+                else ->
+                    showToast("未添加，也可在下拉控制中心手动编辑添加")
+            }
+        }
+    }
+
+    private fun runNetworkCheck(silent: Boolean) {
+        setBusy(true, badgeText = "检测中", detail = "正在通过 Wi-Fi 物理网卡检测连通性...")
+        lifecycleScope.launch {
+            try {
+                val status = loginEngine.inspectNetwork()
+                when {
+                    !status.hasWifi -> {
+                        binding.tvWifiIp.text = "Wi-Fi IP: 未连接"
+                        applyStatus(
+                            badge = "未连 Wi-Fi",
+                            bgRes = R.color.status_neutral_bg,
+                            fgRes = R.color.status_neutral_fg,
+                            detail = "请先连接到校园网 Wi-Fi，再点击一键认证。"
+                        )
+                    }
+
+                    status.isOnline -> {
+                        binding.tvWifiIp.text = "Wi-Fi IP: ${status.localIp}"
+                        applyStatus(
+                            badge = "已在线",
+                            bgRes = R.color.status_online_bg,
+                            fgRes = R.color.status_online_fg,
+                            detail = "当前 Wi-Fi 已正常连通互联网。"
+                        )
+                    }
+
+                    else -> {
+                        binding.tvWifiIp.text = "Wi-Fi IP: ${status.localIp}"
+                        val portalHint = status.detectedPortalHost?.let {
+                            "检测到认证网关：$it，点击下方按钮即可一键认证。"
+                        } ?: "当前 Wi-Fi 尚未放行外网，点击下方按钮尝试认证。"
+                        applyStatus(
+                            badge = "待认证",
+                            bgRes = R.color.status_pending_bg,
+                            fgRes = R.color.status_pending_fg,
+                            detail = portalHint
+                        )
+                    }
+                }
+                if (!silent) {
+                    val summary = when {
+                        !status.hasWifi -> "未连接 Wi-Fi"
+                        status.isOnline -> "已在线 (${status.localIp})"
+                        else -> "未放行外网 (${status.localIp})"
+                    }
+                    logStore.append("[检测] $summary")
+                    refreshLogsView()
+                }
+            } finally {
+                setBusy(false)
+            }
+        }
+    }
+
+    private fun runLogin(config: AppConfig) {
+        setBusy(true, badgeText = "认证中", detail = "正在绑定 Wi-Fi 网卡向校园网网关发起认证...")
+        lifecycleScope.launch {
+            try {
+                val result = loginEngine.login(config = config, sourceTag = "App")
+                when (result) {
+                    is LoginResult.Success,
+                    is LoginResult.AlreadyOnline -> {
+                        applyStatus(
+                            badge = result.shortStatus,
+                            bgRes = R.color.status_online_bg,
+                            fgRes = R.color.status_online_fg,
+                            detail = result.detailMessage
+                        )
+                    }
+
+                    is LoginResult.NoWifi,
+                    is LoginResult.MissingCredentials -> {
+                        applyStatus(
+                            badge = result.shortStatus,
+                            bgRes = R.color.status_pending_bg,
+                            fgRes = R.color.status_pending_fg,
+                            detail = result.detailMessage
+                        )
+                    }
+
+                    else -> {
+                        applyStatus(
+                            badge = result.shortStatus,
+                            bgRes = R.color.status_error_bg,
+                            fgRes = R.color.status_error_fg,
+                            detail = result.detailMessage
+                        )
+                    }
+                }
+                refreshLogsView()
+            } finally {
+                setBusy(false)
+            }
+        }
+    }
+
+    private fun showAdvancedDialog() {
+        val dialogBinding = DialogAdvancedSettingsBinding.inflate(LayoutInflater.from(this))
+        dialogBinding.etPortalRegex.setText(currentConfig.allowedPortalRegex)
+        dialogBinding.etDefaultHost.setText(currentConfig.defaultPortalHost)
+        dialogBinding.etDefaultPort.setText(currentConfig.defaultPortalPort.toString())
+        dialogBinding.etFallbackMac.setText(currentConfig.fallbackMac)
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.dialog_advanced_title)
+            .setView(dialogBinding.root)
+            .setPositiveButton(R.string.btn_confirm) { _, _ ->
+                val regexStr = dialogBinding.etPortalRegex.text?.toString()?.trim().orEmpty()
+                if (regexStr.isNotEmpty()) {
+                    try {
+                        Regex(regexStr)
+                    } catch (_: Exception) {
+                        showToast("正则表达式语法无效，未保存")
+                        return@setPositiveButton
+                    }
+                }
+                val host = dialogBinding.etDefaultHost.text?.toString()?.trim()
+                    .orEmpty()
+                    .ifEmpty { AppConfig.DEFAULT_PORTAL_HOST }
+                val port = dialogBinding.etDefaultPort.text?.toString()?.trim()
+                    ?.toIntOrNull()
+                    ?.takeIf { it in 1..65535 }
+                    ?: AppConfig.DEFAULT_PORTAL_PORT
+                val mac = dialogBinding.etFallbackMac.text?.toString()?.trim().orEmpty()
+
+                currentConfig = collectConfigFromUi().copy(
+                    allowedPortalRegex = regexStr.ifEmpty { AppConfig.DEFAULT_ALLOWED_PORTAL_REGEX },
+                    defaultPortalHost = host,
+                    defaultPortalPort = port,
+                    fallbackMac = mac
+                )
+                credentialStore.saveConfig(currentConfig)
+                logStore.append("[配置] 高级网关参数已保存 ($host:$port)。")
+                refreshLogsView()
+                showToast("高级设置已保存")
+            }
+            .setNeutralButton(R.string.btn_reset_default) { _, _ ->
+                currentConfig = collectConfigFromUi().copy(
+                    allowedPortalRegex = AppConfig.DEFAULT_ALLOWED_PORTAL_REGEX,
+                    defaultPortalHost = AppConfig.DEFAULT_PORTAL_HOST,
+                    defaultPortalPort = AppConfig.DEFAULT_PORTAL_PORT,
+                    fallbackMac = ""
+                )
+                credentialStore.saveConfig(currentConfig)
+                showToast("已恢复默认网关参数")
+            }
+            .setNegativeButton(R.string.btn_cancel, null)
+            .show()
+    }
+
+    private fun setBusy(busy: Boolean, badgeText: String? = null, detail: String? = null) {
+        isBusy = busy
+        binding.btnLogin.isEnabled = !busy
+        binding.btnCheck.isEnabled = !busy
+        binding.progressBar.visibility = if (busy) View.VISIBLE else View.GONE
+        if (busy && badgeText != null) {
+            applyStatus(
+                badge = badgeText,
+                bgRes = R.color.status_neutral_bg,
+                fgRes = R.color.status_neutral_fg,
+                detail = detail.orEmpty()
+            )
+        }
+    }
+
+    private fun applyStatus(
+        badge: String,
+        @ColorRes bgRes: Int,
+        @ColorRes fgRes: Int,
+        detail: String
+    ) {
+        binding.tvStatusBadge.text = badge
+        binding.tvStatusBadge.backgroundTintList =
+            ColorStateList.valueOf(ContextCompat.getColor(this, bgRes))
+        binding.tvStatusBadge.setTextColor(ContextCompat.getColor(this, fgRes))
+        binding.tvStatusDetail.text = detail
+    }
+
+    private fun refreshLogsView() {
+        val text = logStore.getFormattedText()
+        binding.tvLogs.text = if (text.isBlank()) getString(R.string.logs_empty) else text
+    }
+
+    private fun showToast(msg: String) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+}

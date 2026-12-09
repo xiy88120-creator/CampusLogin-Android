@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">校园网快连</string>
+    <string name="tile_label">校园网联网</string>
+    <string name="tile_subtitle_idle">点击一键认证</string>
+    <string name="tile_subtitle_working">正在认证...</string>
+
+    <string name="subtitle_app">无后台常驻 · 直连 Wi-Fi 认证</string>
+    <string name="btn_login_now">一键认证联网</string>
+    <string name="btn_check_status">检测状态</string>
+    <string name="section_account">校园网账号配置</string>
+    <string name="hint_username">校园网账号</string>
+    <string name="hint_password">上网密码（Android Keystore 加密存储）</string>
+    <string name="btn_save">保存凭据</string>
+    <string name="btn_advanced">高级设置</string>
+
+    <string name="section_tile">下拉状态栏快捷磁贴</string>
+    <string name="tile_desc">无后台驻留、零耗电。连上校园网 Wi-Fi 后，直接下拉控制中心点击「校园网联网」即可秒连。</string>
+    <string name="btn_add_tile">添加到下拉快捷开关</string>
+    <string name="tile_manual_hint">提示：在手机下拉控制中心点击「编辑」，将「校园网联网」拖到常用区域即可。</string>
+
+    <string name="section_logs">最近运行日志</string>
+    <string name="btn_copy_logs">复制</string>
+    <string name="btn_clear_logs">清空</string>
+    <string name="logs_empty">暂无日志记录，点击上方按钮开始测试。</string>
+
+    <string name="dialog_advanced_title">网关与安全高级设置</string>
+    <string name="hint_portal_regex">允许认证网关正则（防钓鱼校验）</string>
+    <string name="hint_default_host">默认认证服务器 IP</string>
+    <string name="hint_default_port">默认认证端口</string>
+    <string name="hint_fallback_mac">备用 MAC（可选，通常留空即可）</string>
+    <string name="btn_confirm">确定</string>
+    <string name="btn_cancel">取消</string>
+    <string name="btn_reset_default">恢复默认</string>
+</resources>

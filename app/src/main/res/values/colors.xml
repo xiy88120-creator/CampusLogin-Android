@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="brand_primary">#1565C0</color>
+    <color name="brand_on_primary">#FFFFFF</color>
+    <color name="surface_bg">#F5F7FB</color>
+    <color name="card_bg">#FFFFFF</color>
+    <color name="text_primary">#181C24</color>
+    <color name="text_secondary">#5A6475</color>
+    <color name="log_bg">#EEF2F8</color>
+
+    <color name="status_online_bg">#E6F4EA</color>
+    <color name="status_online_fg">#137333</color>
+    <color name="status_pending_bg">#FEF7E0</color>
+    <color name="status_pending_fg">#B06000</color>
+    <color name="status_error_bg">#FCE8E6</color>
+    <color name="status_error_fg">#C5221F</color>
+    <color name="status_neutral_bg">#E8EEF5</color>
+    <color name="status_neutral_fg">#3C4858</color>
+</resources>

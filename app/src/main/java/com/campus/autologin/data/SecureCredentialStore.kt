@@ -223,20 +223,35 @@ class SecureCredentialStore(context: Context) {
         }
     }
 
-    fun updateLastResult(statusLabel: String, isConnected: Boolean, speedLabel: String) {
+    fun updateLastResult(
+        statusLabel: String,
+        isConnected: Boolean,
+        pillText: String,
+        badgeStyle: WidgetBadgeStyle,
+        bottomText: String
+    ) {
         prefs.edit()
             .putString(KEY_LAST_STATUS_LABEL, statusLabel)
             .putBoolean(KEY_LAST_STATUS_OK, isConnected)
-            .putString(KEY_LAST_SPEED_LABEL, speedLabel)
+            .putString(KEY_LAST_PILL_TEXT, pillText)
+            .putString(KEY_LAST_BADGE_STYLE, badgeStyle.name)
+            .putString(KEY_LAST_BOTTOM_TEXT, bottomText)
             .putLong(KEY_LAST_STATUS_TIME, System.currentTimeMillis())
             .apply()
     }
 
     fun loadLastResult(): LastResultState {
+        val styleName = prefs.getString(KEY_LAST_BADGE_STYLE, WidgetBadgeStyle.NEUTRAL.name)
+        val badgeStyle = runCatching {
+            WidgetBadgeStyle.valueOf(styleName ?: WidgetBadgeStyle.NEUTRAL.name)
+        }.getOrDefault(WidgetBadgeStyle.NEUTRAL)
+
         return LastResultState(
             statusLabel = prefs.getString(KEY_LAST_STATUS_LABEL, "未连接") ?: "未连接",
             isConnected = prefs.getBoolean(KEY_LAST_STATUS_OK, false),
-            speedLabel = prefs.getString(KEY_LAST_SPEED_LABEL, "--") ?: "--",
+            pillText = prefs.getString(KEY_LAST_PILL_TEXT, "去连接") ?: "去连接",
+            badgeStyle = badgeStyle,
+            bottomText = prefs.getString(KEY_LAST_BOTTOM_TEXT, "点击一键认证") ?: "点击一键认证",
             updatedAtMillis = prefs.getLong(KEY_LAST_STATUS_TIME, 0L)
         )
     }
@@ -309,7 +324,9 @@ class SecureCredentialStore(context: Context) {
         private const val KEY_AUTO_LOGIN_ON_OPEN = "auto_login_on_open"
         private const val KEY_LAST_STATUS_LABEL = "last_status_label"
         private const val KEY_LAST_STATUS_OK = "last_status_ok"
-        private const val KEY_LAST_SPEED_LABEL = "last_speed_label"
+        private const val KEY_LAST_PILL_TEXT = "last_pill_text"
+        private const val KEY_LAST_BADGE_STYLE = "last_badge_style"
+        private const val KEY_LAST_BOTTOM_TEXT = "last_bottom_text"
         private const val KEY_LAST_STATUS_TIME = "last_status_time"
     }
 }

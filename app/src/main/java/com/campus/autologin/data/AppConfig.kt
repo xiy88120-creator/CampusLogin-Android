@@ -1,5 +1,11 @@
 package com.campus.autologin.data
 
+enum class WidgetBadgeStyle {
+    OK,
+    WARN,
+    NEUTRAL
+}
+
 data class AccountProfile(
     val username: String,
     val password: String
@@ -8,7 +14,9 @@ data class AccountProfile(
 data class LastResultState(
     val statusLabel: String = "未连接",
     val isConnected: Boolean = false,
-    val speedLabel: String = "--",
+    val pillText: String = "去连接",
+    val badgeStyle: WidgetBadgeStyle = WidgetBadgeStyle.NEUTRAL,
+    val bottomText: String = "点击一键认证",
     val updatedAtMillis: Long = 0L
 )
 

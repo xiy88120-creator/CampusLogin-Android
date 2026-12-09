@@ -13,12 +13,21 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.Inet4Address
+import java.net.InetSocketAddress
 import java.util.Locale
 
 data class LocalWifiSnapshot(
     val hasWifi: Boolean,
+    val ipv4: String?,
     val isValidated: Boolean,
     val linkSpeedMbps: Int
+)
+
+data class TrafficAndLatencySnapshot(
+    val pillText: String,
+    val bottomText: String,
+    val summaryText: String,
+    val latencyMs: Int
 )
 
 data class WifiNetworkInfo(
@@ -94,6 +103,7 @@ class WifiNetworkResolver(context: Context) {
     fun inspectLocalWifiSnapshot(): LocalWifiSnapshot {
         val match = findWifiFromAllNetworks() ?: return LocalWifiSnapshot(
             hasWifi = false,
+            ipv4 = null,
             isValidated = false,
             linkSpeedMbps = -1
         )
@@ -102,51 +112,104 @@ class WifiNetworkResolver(context: Context) {
         val speedMbps = resolveLinkSpeedMbps(caps)
         return LocalWifiSnapshot(
             hasWifi = true,
+            ipv4 = match.second,
             isValidated = validated,
             linkSpeedMbps = speedMbps
         )
     }
 
     /**
-     * 采样瞬时网速：若有活跃下行流量（>= 4 KB/s）优先展示实时网速（如 2.4 MB/s），
-     * 空闲时回退展示当前 Wi-Fi 物理协商速率（如 866 Mbps）。
+     * 采样下行/上行实时网速，并探测外网 TCP 443 延迟（ms），为 1x2 小组件生成饱满且不截断的双行展示文案。
      */
-    suspend fun measureDisplaySpeedLabel(linkSpeedMbps: Int, sampleDurationMs: Long = 450L): String {
+    suspend fun measureTrafficAndLatency(
+        network: Network,
+        linkSpeedMbps: Int,
+        sampleDurationMs: Long = 450L
+    ): TrafficAndLatencySnapshot {
+        val rttMs = measureTcpLatencyMs(network)
+
         val rx1 = TrafficStats.getTotalRxBytes()
+        val tx1 = TrafficStats.getTotalTxBytes()
         val t1 = System.currentTimeMillis()
-        if (rx1 != TrafficStats.UNSUPPORTED.toLong()) {
+        var rxBps = 0L
+        var txBps = 0L
+
+        if (rx1 != TrafficStats.UNSUPPORTED.toLong() && tx1 != TrafficStats.UNSUPPORTED.toLong()) {
             delay(sampleDurationMs)
             val rx2 = TrafficStats.getTotalRxBytes()
+            val tx2 = TrafficStats.getTotalTxBytes()
             val dtMs = (System.currentTimeMillis() - t1).coerceAtLeast(1L)
-            if (rx2 >= rx1) {
-                val bytesPerSec = ((rx2 - rx1) * 1000L) / dtMs
-                if (bytesPerSec >= 4096L) {
-                    return formatBytesPerSec(bytesPerSec)
+            if (rx2 >= rx1) rxBps = ((rx2 - rx1) * 1000L) / dtMs
+            if (tx2 >= tx1) txBps = ((tx2 - tx1) * 1000L) / dtMs
+        }
+
+        val hasActiveTraffic = rxBps >= 2048L || txBps >= 2048L
+        val pillText = when {
+            hasActiveTraffic && rttMs > 0 -> "${rttMs}ms"
+            linkSpeedMbps > 0 -> "${linkSpeedMbps}M"
+            rttMs > 0 -> "${rttMs}ms"
+            else -> "在线"
+        }
+
+        val bottomText = when {
+            hasActiveTraffic -> "↓${formatCompactRate(rxBps)} ↑${formatCompactRate(txBps)}"
+            rttMs > 0 -> "↓0K/s · 延迟${rttMs}ms"
+            else -> "↓0K/s ↑0K/s"
+        }
+
+        val summaryText = when {
+            hasActiveTraffic -> "↓${formatCompactRate(rxBps)} ↑${formatCompactRate(txBps)}"
+            linkSpeedMbps > 0 && rttMs > 0 -> "${linkSpeedMbps} Mbps · ${rttMs}ms"
+            linkSpeedMbps > 0 -> "$linkSpeedMbps Mbps"
+            rttMs > 0 -> "延迟 ${rttMs}ms"
+            else -> "在线"
+        }
+
+        return TrafficAndLatencySnapshot(
+            pillText = pillText,
+            bottomText = bottomText,
+            summaryText = summaryText,
+            latencyMs = rttMs
+        )
+    }
+
+    private fun measureTcpLatencyMs(network: Network): Int {
+        for (host in listOf("223.5.5.5", "119.29.29.29")) {
+            val start = System.currentTimeMillis()
+            try {
+                network.socketFactory.createSocket().use { socket ->
+                    socket.connect(InetSocketAddress(host, 443), 800)
                 }
+                return (System.currentTimeMillis() - start).toInt().coerceAtLeast(1)
+            } catch (_: Exception) {
             }
         }
-        return if (linkSpeedMbps > 0) {
-            "$linkSpeedMbps Mbps"
-        } else {
-            "0 KB/s"
-        }
+        return -1
     }
 
-    fun formatFallbackSpeedLabel(linkSpeedMbps: Int): String {
-        return if (linkSpeedMbps > 0) "$linkSpeedMbps Mbps" else "0 KB/s"
-    }
-
-    private fun formatBytesPerSec(bytesPerSec: Long): String {
+    fun formatCompactRate(bytesPerSec: Long): String {
         return when {
             bytesPerSec >= 1024L * 1024L -> {
                 val mb = bytesPerSec.toDouble() / (1024.0 * 1024.0)
-                String.format(Locale.US, "%.1f MB/s", mb)
+                String.format(Locale.US, "%.1fM/s", mb)
             }
 
-            else -> {
-                val kb = (bytesPerSec / 1024L).coerceAtLeast(1L)
-                "$kb KB/s"
+            bytesPerSec >= 1024L -> {
+                val kb = bytesPerSec / 1024L
+                "${kb}K/s"
             }
+
+            else -> "0K/s"
+        }
+    }
+
+    fun formatMaskedIpHint(ipv4: String?): String {
+        if (ipv4.isNullOrBlank()) return "待认证 · 点击放行"
+        val parts = ipv4.split('.')
+        return if (parts.size == 4) {
+            "${parts[0]}.${parts[1]}.*.* 待认证"
+        } else {
+            "$ipv4 待认证"
         }
     }
 

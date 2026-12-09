@@ -6,6 +6,7 @@ import android.net.Uri
 import com.campus.autologin.data.AppConfig
 import com.campus.autologin.data.LogStore
 import com.campus.autologin.data.SecureCredentialStore
+import com.campus.autologin.data.WidgetBadgeStyle
 import com.campus.autologin.widget.CampusWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -77,7 +78,9 @@ data class NetworkStatus(
     val isValidatedBySystem: Boolean,
     val isOnline: Boolean,
     val detectedPortalHost: String?,
-    val speedLabel: String
+    val pillText: String,
+    val bottomText: String,
+    val speedSummary: String
 )
 
 /**
@@ -108,7 +111,9 @@ class CampusLoginEngine(context: Context) {
                     isValidatedBySystem = false,
                     isOnline = false,
                     detectedPortalHost = null,
-                    speedLabel = "--"
+                    pillText = "去连接",
+                    bottomText = "点击打开或刷新",
+                    speedSummary = "--"
                 )
             }
             val allowedRegex = compileAllowedRegex(config.allowedPortalRegex)
@@ -120,10 +125,10 @@ class CampusLoginEngine(context: Context) {
             } else {
                 null
             }
-            val speedLabel = if (online) {
-                wifiResolver.measureDisplaySpeedLabel(wifi.linkSpeedMbps)
+            val traffic = if (online) {
+                wifiResolver.measureTrafficAndLatency(wifi.network, wifi.linkSpeedMbps)
             } else {
-                "--"
+                null
             }
             NetworkStatus(
                 hasWifi = true,
@@ -134,7 +139,9 @@ class CampusLoginEngine(context: Context) {
                 isValidatedBySystem = wifi.isValidatedBySystem,
                 isOnline = online,
                 detectedPortalHost = portalHost,
-                speedLabel = speedLabel
+                pillText = traffic?.pillText ?: "点此联网",
+                bottomText = traffic?.bottomText ?: wifiResolver.formatMaskedIpHint(wifi.ipv4),
+                speedSummary = traffic?.summaryText ?: "--"
             )
         }
 
@@ -215,25 +222,35 @@ class CampusLoginEngine(context: Context) {
             val costMs = System.currentTimeMillis() - startMs
 
             val isOk = result is LoginResult.Success || result is LoginResult.AlreadyOnline
-            val speedLabel = if (isOk) {
-                val wifi = wifiResolver.findActiveWifi(timeoutMs = 200L)
-                wifiResolver.measureDisplaySpeedLabel(wifi?.linkSpeedMbps ?: -1)
+            val wifi = wifiResolver.findActiveWifi(timeoutMs = 200L)
+            if (isOk && wifi != null) {
+                val traffic = wifiResolver.measureTrafficAndLatency(wifi.network, wifi.linkSpeedMbps)
+                credentialStore.updateLastResult(
+                    statusLabel = "已连接",
+                    isConnected = true,
+                    pillText = traffic.pillText,
+                    badgeStyle = WidgetBadgeStyle.OK,
+                    bottomText = traffic.bottomText
+                )
+                logStore.append("[$sourceTag] 本次耗时 ${costMs}ms (${traffic.summaryText})。")
+            } else if (result is LoginResult.NoWifi || wifi == null) {
+                credentialStore.updateLastResult(
+                    statusLabel = "未连Wi-Fi",
+                    isConnected = false,
+                    pillText = "去连接",
+                    badgeStyle = WidgetBadgeStyle.NEUTRAL,
+                    bottomText = "点击打开或刷新"
+                )
             } else {
-                "--"
+                credentialStore.updateLastResult(
+                    statusLabel = "未连接",
+                    isConnected = false,
+                    pillText = "点此联网",
+                    badgeStyle = WidgetBadgeStyle.WARN,
+                    bottomText = wifiResolver.formatMaskedIpHint(wifi.ipv4)
+                )
             }
-            val statusLabel = if (isOk) {
-                "已连接"
-            } else if (result is LoginResult.NoWifi) {
-                "未连Wi-Fi"
-            } else {
-                "未连接"
-            }
-            credentialStore.updateLastResult(statusLabel, isOk, speedLabel)
             CampusWidgetProvider.refreshAllWidgets(appContext)
-
-            if (isOk) {
-                logStore.append("[$sourceTag] 本次耗时 ${costMs}ms，当前网速 $speedLabel。")
-            }
             result
         }
     }

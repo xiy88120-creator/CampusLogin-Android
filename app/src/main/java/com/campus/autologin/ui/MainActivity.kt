@@ -5,10 +5,12 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.Toast
@@ -113,6 +115,10 @@ class MainActivity : AppCompatActivity() {
             runNetworkCheck(silent = false)
         }
 
+        binding.btnWifiPanel.setOnClickListener {
+            openWifiPanel()
+        }
+
         binding.btnSave.setOnClickListener {
             val config = collectConfigFromUi()
             if (!config.hasCredentials) {
@@ -183,6 +189,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun openWifiPanel() {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Intent(Settings.Panel.ACTION_WIFI)
+        } else {
+            Intent(Settings.ACTION_WIFI_SETTINGS)
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+            } catch (_: Exception) {
+                showToast("无法打开系统 Wi-Fi 设置，请手动下拉开关 Wi-Fi")
+            }
+        }
+    }
+
     private fun runNetworkCheck(silent: Boolean) {
         setBusy(true, badgeText = "检测中", detail = "正在通过 Wi-Fi 物理网卡检测连通性...")
         lifecycleScope.launch {
@@ -191,6 +214,7 @@ class MainActivity : AppCompatActivity() {
                 when {
                     !status.hasWifi -> {
                         binding.tvWifiIp.text = "Wi-Fi IP: 未连接"
+                        binding.btnWifiPanel.visibility = View.VISIBLE
                         applyStatus(
                             badge = "未连 Wi-Fi",
                             bgRes = R.color.status_neutral_bg,
@@ -201,6 +225,7 @@ class MainActivity : AppCompatActivity() {
 
                     status.isOnline -> {
                         binding.tvWifiIp.text = "Wi-Fi IP: ${status.localIp}"
+                        binding.btnWifiPanel.visibility = View.GONE
                         applyStatus(
                             badge = "已在线",
                             bgRes = R.color.status_online_bg,
@@ -211,6 +236,7 @@ class MainActivity : AppCompatActivity() {
 
                     else -> {
                         binding.tvWifiIp.text = "Wi-Fi IP: ${status.localIp}"
+                        binding.btnWifiPanel.visibility = View.GONE
                         val portalHint = status.detectedPortalHost?.let {
                             "检测到认证网关：$it，点击下方按钮即可一键认证。"
                         } ?: "当前 Wi-Fi 尚未放行外网，点击下方按钮尝试认证。"
@@ -242,6 +268,12 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 val result = loginEngine.login(config = config, sourceTag = "App")
+                // 若本次认证自动学习并缓存了手机真实 MAC/网关参数，同步刷新内存配置
+                currentConfig = credentialStore.loadConfig()
+                val needWifiAction = result is LoginResult.NoWifi ||
+                    result is LoginResult.PortalNotReadyBadDhcp ||
+                    result is LoginResult.PortalNotReady
+                binding.btnWifiPanel.visibility = if (needWifiAction) View.VISIBLE else View.GONE
                 when (result) {
                     is LoginResult.Success,
                     is LoginResult.AlreadyOnline -> {

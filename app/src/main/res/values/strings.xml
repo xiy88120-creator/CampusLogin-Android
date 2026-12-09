@@ -8,6 +8,7 @@
     <string name="subtitle_app">无后台常驻 · 直连 Wi-Fi 认证</string>
     <string name="btn_login_now">一键认证联网</string>
     <string name="btn_check_status">检测状态</string>
+    <string name="btn_wifi_panel">开关 / 重连 Wi-Fi（刷新租约）</string>
     <string name="section_account">校园网账号配置</string>
     <string name="hint_username">校园网账号</string>
     <string name="hint_password">上网密码（Android Keystore 加密存储）</string>

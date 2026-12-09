@@ -12,7 +12,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * 使用 Android Keystore (AES-256-GCM) 加密保存校园网密码，替代 Windows DPAPI。
+ * 使用 Android Keystore (AES-256-GCM) 加密保存校园网密码，并缓存自动学到的网关参数与手机真实 MAC。
  */
 class SecureCredentialStore(context: Context) {
 
@@ -39,6 +39,12 @@ class SecureCredentialStore(context: Context) {
             .takeIf { it in 1..65535 }
             ?: AppConfig.DEFAULT_PORTAL_PORT
         val fallbackMac = prefs.getString(KEY_FALLBACK_MAC, "").orEmpty()
+        val wlanAcName = prefs.getString(KEY_CACHED_WLAN_AC_NAME, null)
+            ?.takeIf { it.isNotBlank() }
+            ?: AppConfig.DEFAULT_WLAN_AC_NAME
+        val nasIp = prefs.getString(KEY_CACHED_NAS_IP, null)
+            ?.takeIf { it.isNotBlank() }
+            ?: AppConfig.DEFAULT_NAS_IP
 
         return AppConfig(
             username = username,
@@ -46,7 +52,9 @@ class SecureCredentialStore(context: Context) {
             allowedPortalRegex = regex,
             defaultPortalHost = host,
             defaultPortalPort = port,
-            fallbackMac = fallbackMac
+            fallbackMac = fallbackMac,
+            cachedWlanAcName = wlanAcName,
+            cachedNasIp = nasIp
         )
     }
 
@@ -72,7 +80,52 @@ class SecureCredentialStore(context: Context) {
                 config.defaultPortalPort.takeIf { it in 1..65535 } ?: AppConfig.DEFAULT_PORTAL_PORT
             )
             .putString(KEY_FALLBACK_MAC, config.fallbackMac.trim())
+            .putString(
+                KEY_CACHED_WLAN_AC_NAME,
+                config.cachedWlanAcName.trim().ifEmpty { AppConfig.DEFAULT_WLAN_AC_NAME }
+            )
+            .putString(
+                KEY_CACHED_NAS_IP,
+                config.cachedNasIp.trim().ifEmpty { AppConfig.DEFAULT_NAS_IP }
+            )
             .apply()
+    }
+
+    /**
+     * 当成功从网关 302 跳转中抓到真实参数时，自动缓存以备后续兜底直连使用。
+     */
+    fun cacheDiscoveredPortalParams(
+        userMac: String?,
+        wlanAcName: String?,
+        nasIp: String?,
+        portalHost: String?,
+        portalPort: Int?
+    ) {
+        val editor = prefs.edit()
+        var changed = false
+        if (!userMac.isNullOrBlank() && userMac != "00:00:00:00:00:00") {
+            editor.putString(KEY_FALLBACK_MAC, userMac.trim())
+            changed = true
+        }
+        if (!wlanAcName.isNullOrBlank()) {
+            editor.putString(KEY_CACHED_WLAN_AC_NAME, wlanAcName.trim())
+            changed = true
+        }
+        if (!nasIp.isNullOrBlank()) {
+            editor.putString(KEY_CACHED_NAS_IP, nasIp.trim())
+            changed = true
+        }
+        if (!portalHost.isNullOrBlank()) {
+            editor.putString(KEY_DEFAULT_PORTAL_HOST, portalHost.trim())
+            changed = true
+        }
+        if (portalPort != null && portalPort in 1..65535) {
+            editor.putInt(KEY_DEFAULT_PORTAL_PORT, portalPort)
+            changed = true
+        }
+        if (changed) {
+            editor.apply()
+        }
     }
 
     fun clearCredentials() {
@@ -143,5 +196,7 @@ class SecureCredentialStore(context: Context) {
         private const val KEY_DEFAULT_PORTAL_HOST = "default_portal_host"
         private const val KEY_DEFAULT_PORTAL_PORT = "default_portal_port"
         private const val KEY_FALLBACK_MAC = "fallback_mac"
+        private const val KEY_CACHED_WLAN_AC_NAME = "cached_wlan_ac_name"
+        private const val KEY_CACHED_NAS_IP = "cached_nas_ip"
     }
 }

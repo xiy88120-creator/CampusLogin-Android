@@ -5,7 +5,9 @@ import android.net.Network
 import android.net.Uri
 import com.campus.autologin.data.AppConfig
 import com.campus.autologin.data.LogStore
+import com.campus.autologin.data.SecureCredentialStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -34,7 +36,7 @@ sealed class LoginResult(val shortStatus: String, val detailMessage: String) {
 
     data object NoWifi : LoginResult(
         shortStatus = "未连 Wi-Fi",
-        detailMessage = "未检测到已连接的有效 Wi-Fi，请先连接校园网 Wi-Fi。"
+        detailMessage = "未检测到已连接的有效 Wi-Fi，请点击下方按钮打开 Wi-Fi 设置连接校园网。"
     )
 
     data class UntrustedPortal(val host: String) : LoginResult(
@@ -44,17 +46,17 @@ sealed class LoginResult(val shortStatus: String, val detailMessage: String) {
 
     data class PortalNotReadyBadDhcp(val localIp: String) : LoginResult(
         shortStatus = "租约异常",
-        detailMessage = "认证网关不可达且当前 IP ($localIp) 疑似临时租约，请尝试关闭并重开 Wi-Fi 后重试。"
+        detailMessage = "认证网关不可达且当前 IP ($localIp) 疑似路由器临时租约，请点击下方「开关 Wi-Fi」重连后重试。"
     )
 
     data class PortalNotReady(val host: String, val port: Int) : LoginResult(
         shortStatus = "网关未就绪",
-        detailMessage = "无法连接认证网关 $host:$port，请确认已连接到校园网 Wi-Fi。"
+        detailMessage = "已连续重试仍无法连接认证网关 $host:$port，请确认已连接到校园网 Wi-Fi。"
     )
 
     data class Failed(val reason: String) : LoginResult(
         shortStatus = "认证失败",
-        detailMessage = "认证失败：$reason"
+        detailMessage = reason
     )
 
     data class Error(val message: String) : LoginResult(
@@ -71,13 +73,18 @@ data class NetworkStatus(
 )
 
 /**
- * 校园网 / ChinaNet Portal 网页认证核心引擎（由原 Windows login.ps1 完整移植）。
- * 特点：纯 IP 探针零 DNS 阻塞、Wi-Fi Network 物理直连绕过 VPN/流量、防钓鱼白名单校验。
+ * 校园网 / ChinaNet Portal 网页认证核心引擎（由原 Windows login.ps1 完整移植并针对安卓增强）。
+ * 增强特性：
+ * - 纯 IP 探针优先 + 标准 Captive Portal 备用探针，提高 302 捕获率
+ * - 自动从 302 重定向中提取并缓存手机真实 MAC / wlanacname / nasip，解决安卓 10+ 无法读 MAC 的痛点
+ * - 针对刚连 Wi-Fi 时的短暂抖动自动重试（最多 3 次）
+ * - 网关常见错误智能翻译为中文可执行建议
  */
 class CampusLoginEngine(context: Context) {
 
     private val wifiResolver = WifiNetworkResolver(context)
     private val logStore = LogStore(context)
+    private val credentialStore = SecureCredentialStore(context)
 
     suspend fun inspectNetwork(): NetworkStatus = withContext(Dispatchers.IO) {
         val wifi = wifiResolver.findActiveWifi()
@@ -105,7 +112,8 @@ class CampusLoginEngine(context: Context) {
 
     suspend fun login(
         config: AppConfig,
-        sourceTag: String = "App"
+        sourceTag: String = "App",
+        maxAttempts: Int = DEFAULT_MAX_ATTEMPTS
     ): LoginResult = withContext(Dispatchers.IO) {
         if (!config.hasCredentials) {
             logStore.append("[$sourceTag] 未配置账号或密码，已取消认证。")
@@ -125,6 +133,44 @@ class CampusLoginEngine(context: Context) {
             return@withContext LoginResult.AlreadyOnline
         }
 
+        var lastResult: LoginResult = LoginResult.PortalNotReady(
+            config.defaultPortalHost,
+            config.defaultPortalPort
+        )
+
+        val attempts = maxAttempts.coerceIn(1, 5)
+        for (attempt in 1..attempts) {
+            lastResult = executeSingleAttempt(
+                wifi = wifi,
+                config = config,
+                sourceTag = sourceTag,
+                attempt = attempt,
+                totalAttempts = attempts
+            )
+
+            // 成功、安全拦截或明确业务失败（如密码错误/超限）不再无意义重试
+            val shouldRetry = lastResult is LoginResult.PortalNotReady ||
+                lastResult is LoginResult.PortalNotReadyBadDhcp ||
+                lastResult is LoginResult.Error
+
+            if (!shouldRetry || attempt >= attempts) {
+                break
+            }
+
+            logStore.append("[$sourceTag] 第 $attempt/$attempts 次暂未就绪，1.5 秒后自动重试...")
+            delay(RETRY_DELAY_MS)
+        }
+
+        lastResult
+    }
+
+    private fun executeSingleAttempt(
+        wifi: WifiNetworkInfo,
+        config: AppConfig,
+        sourceTag: String,
+        attempt: Int,
+        totalAttempts: Int
+    ): LoginResult {
         var portalScheme = "http"
         var portalHost = config.defaultPortalHost
         var portalPort = config.defaultPortalPort
@@ -142,26 +188,49 @@ class CampusLoginEngine(context: Context) {
             val host = uri.host.orEmpty()
             if (scheme !in setOf("http", "https") || !allowedRegex.matches(host)) {
                 logStore.append("[$sourceTag] 【安全拦截】非白名单网关：$host")
-                return@withContext LoginResult.UntrustedPortal(host.ifEmpty { capturedRedirect })
+                return LoginResult.UntrustedPortal(host.ifEmpty { capturedRedirect })
             }
             portalScheme = scheme
             portalHost = host
             portalPort = if (uri.port > 0) uri.port else if (scheme == "https") 443 else 80
-            logStore.append("[$sourceTag] 已捕获认证网关：$portalScheme://$portalHost:$portalPort")
+
+            // 自动学习并缓存网关下发的真实手机 MAC 与 AC/NAS 参数
+            val discoveredMac = uri.getQueryParameter("usermac")
+            val discoveredAc = uri.getQueryParameter("wlanacname")
+            val discoveredNas = uri.getQueryParameter("nasip")
+            credentialStore.cacheDiscoveredPortalParams(
+                userMac = discoveredMac,
+                wlanAcName = discoveredAc,
+                nasIp = discoveredNas,
+                portalHost = portalHost,
+                portalPort = portalPort
+            )
+
+            if (attempt == 1) {
+                val macHint = discoveredMac?.let { " (已缓存 MAC: $it)" }.orEmpty()
+                logStore.append("[$sourceTag] 已捕获认证网关：$portalScheme://$portalHost:$portalPort$macHint")
+            }
             capturedRedirect
         } else {
             val macStr = config.fallbackMac.ifBlank { FALLBACK_MAC }
-            logStore.append("[$sourceTag] 未捕获 302 跳转，使用默认网关 $portalHost:$portalPort 尝试直连。")
-            "http://$portalHost:$portalPort/?wlanacname=0086.0411.161.00&nasip=219.149.8.161&userip=${wifi.ipv4}&usermac=$macStr&url=http://www.msftconnecttest.com/redirect"
+            val acName = config.cachedWlanAcName.ifBlank { AppConfig.DEFAULT_WLAN_AC_NAME }
+            val nasIp = config.cachedNasIp.ifBlank { AppConfig.DEFAULT_NAS_IP }
+            if (attempt == 1) {
+                logStore.append("[$sourceTag] 未捕获 302 跳转，使用缓存参数直连 $portalHost:$portalPort。")
+            }
+            "http://$portalHost:$portalPort/?wlanacname=$acName&nasip=$nasIp&userip=${wifi.ipv4}&usermac=$macStr&url=http://www.msftconnecttest.com/redirect"
         }
 
-        // 前置探测目标认证服务器端口是否物理可达
         if (!testTcpPort(wifi.network, portalHost, portalPort, timeoutMs = 1500)) {
-            return@withContext if (wifi.ipv4.startsWith("192.168.")) {
-                logStore.append("[$sourceTag] 网关不可达且 IP=${wifi.ipv4} 疑似临时租约。")
+            return if (wifi.ipv4.startsWith("192.168.")) {
+                if (attempt == totalAttempts) {
+                    logStore.append("[$sourceTag] 网关不可达且 IP=${wifi.ipv4} 疑似临时租约。")
+                }
                 LoginResult.PortalNotReadyBadDhcp(wifi.ipv4)
             } else {
-                logStore.append("[$sourceTag] 认证网关 $portalHost:$portalPort 暂不可达。")
+                if (attempt == totalAttempts) {
+                    logStore.append("[$sourceTag] 认证网关 $portalHost:$portalPort 暂不可达。")
+                }
                 LoginResult.PortalNotReady(portalHost, portalPort)
             }
         }
@@ -175,7 +244,7 @@ class CampusLoginEngine(context: Context) {
         }
         val cookieHeader = "redirect-url=$redirectUrl"
 
-        return@withContext try {
+        return try {
             val responseText = sendDirectPost(
                 network = wifi.network,
                 urlStr = postUrl,
@@ -193,16 +262,44 @@ class CampusLoginEngine(context: Context) {
 
                 else -> {
                     val errorMatch = ERROR_REGEX.find(responseText)
-                    val reason = errorMatch?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+                    val rawReason = errorMatch?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
                         ?: responseText.trim().take(120).ifEmpty { "服务器返回空响应" }
-                    logStore.append("[$sourceTag] 【失败】$reason")
-                    LoginResult.Failed(reason)
+                    val friendly = translateGatewayError(rawReason)
+                    logStore.append("[$sourceTag] 【失败】$friendly")
+                    LoginResult.Failed(friendly)
                 }
             }
         } catch (e: Exception) {
             val msg = e.message ?: e.javaClass.simpleName
-            logStore.append("[$sourceTag] 【异常】$msg")
+            if (attempt == totalAttempts) {
+                logStore.append("[$sourceTag] 【异常】$msg")
+            }
             LoginResult.Error(msg)
+        }
+    }
+
+    private fun translateGatewayError(raw: String): String {
+        val lower = raw.lowercase()
+        return when {
+            lower.contains("limit") || lower.contains("max") || lower.contains("online") ||
+                raw.contains("超限") || raw.contains("在线数") || raw.contains("终端数") ->
+                "同时在线设备数已满，请先下线一台旧设备后再试（原始提示：$raw）"
+
+            lower.contains("password") || lower.contains("passwd") || lower.contains("auth fail") ||
+                lower.contains("invalid") || raw.contains("密码") || raw.contains("认证失败") ->
+                "账号或密码有误，请检查后重新保存（原始提示：$raw）"
+
+            lower.contains("arrear") || lower.contains("balance") || lower.contains("fee") ||
+                raw.contains("欠费") || raw.contains("余额") || raw.contains("停机") ->
+                "校园网账号可能欠费或停机，请检查宽带状态（原始提示：$raw）"
+
+            lower.contains("mac") ->
+                "网关校验 MAC 未通过，请先断开重连 Wi-Fi 或在高级设置中核对备用 MAC（原始提示：$raw）"
+
+            lower.contains("time") || raw.contains("时段") || raw.contains("禁网") ->
+                "当前可能处于校园网断网时段（原始提示：$raw）"
+
+            else -> "认证失败：$raw"
         }
     }
 
@@ -222,9 +319,6 @@ class CampusLoginEngine(context: Context) {
         }
     }
 
-    /**
-     * 两阶段连通性检测：纯 IP TCP 443 + 纯 IP HTTP 防 Portal 302 劫持校验。
-     */
     private fun testOnline(network: Network): Boolean {
         val tcpOk = testTcpPort(network, "223.5.5.5", 443, 800) ||
             testTcpPort(network, "119.29.29.29", 443, 800)
@@ -257,30 +351,38 @@ class CampusLoginEngine(context: Context) {
     }
 
     /**
-     * 纯 IP 探测获取校园网网关 302 重定向 URL，避免离线时 DNS 解析超时卡顿。
+     * 优先使用纯 IP 探针（零 DNS 延迟），未命中时再尝试标准 Captive Portal 探针提高兼容性。
      */
     private fun discoverPortalRedirectUrl(network: Network): String? {
         for (probeUrl in PORTAL_DISCOVERY_PROBES) {
-            var conn: HttpURLConnection? = null
-            try {
-                conn = (network.openConnection(URL(probeUrl), Proxy.NO_PROXY) as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    instanceFollowRedirects = false
-                    connectTimeout = 1000
-                    readTimeout = 1000
-                    useCaches = false
-                }
-                conn.responseCode
-                val loc = conn.getHeaderField("Location")
-                if (isPortalRedirect(loc)) {
-                    return loc
-                }
-            } catch (_: Exception) {
-            } finally {
-                conn?.disconnect()
-            }
+            val loc = probeRedirectOnce(network, probeUrl, timeoutMs = 900)
+            if (loc != null) return loc
+        }
+        for (probeUrl in PORTAL_FALLBACK_PROBES) {
+            val loc = probeRedirectOnce(network, probeUrl, timeoutMs = 1000)
+            if (loc != null) return loc
         }
         return null
+    }
+
+    private fun probeRedirectOnce(network: Network, probeUrl: String, timeoutMs: Int): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (network.openConnection(URL(probeUrl), Proxy.NO_PROXY) as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                useCaches = false
+            }
+            conn.responseCode
+            val loc = conn.getHeaderField("Location")
+            if (isPortalRedirect(loc)) loc else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
     }
 
     private fun isPortalRedirect(location: String?): Boolean {
@@ -335,9 +437,6 @@ class CampusLoginEngine(context: Context) {
         }
     }
 
-    /**
-     * 通知 Android 重新评估当前 Wi-Fi 的连通性，尽快消除状态栏“无互联网连接 / 需要登录”提示。
-     */
     private fun refreshAndroidConnectivity(network: Network) {
         wifiResolver.reportConnectivityRestored(network)
         for (probeUrl in CONNECTIVITY_REFRESH_PROBES) {
@@ -361,6 +460,8 @@ class CampusLoginEngine(context: Context) {
         URLEncoder.encode(value, StandardCharsets.UTF_8.name()).replace("+", "%20")
 
     companion object {
+        private const val DEFAULT_MAX_ATTEMPTS = 3
+        private const val RETRY_DELAY_MS = 1500L
         private const val FALLBACK_MAC = "00:00:00:00:00:00"
         private val ERROR_REGEX = Regex(""""error"\s*:\s*"([^"]+)"""")
 
@@ -373,6 +474,11 @@ class CampusLoginEngine(context: Context) {
             "http://223.5.5.5/",
             "http://1.1.1.1/",
             "http://119.29.29.29/"
+        )
+
+        private val PORTAL_FALLBACK_PROBES = listOf(
+            "http://www.msftconnecttest.com/redirect",
+            "http://captive.apple.com/hotspot-detect.html"
         )
 
         private val CONNECTIVITY_REFRESH_PROBES = listOf(

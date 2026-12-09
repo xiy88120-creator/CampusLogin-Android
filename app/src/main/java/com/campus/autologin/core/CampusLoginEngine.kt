@@ -193,6 +193,7 @@ class CampusLoginEngine(context: Context) {
         val speedText = if (wifi.linkSpeedMbps > 0) "${wifi.linkSpeedMbps}M" else "--"
         val vpnText = if (wifi.isVpnActive) "开启中（已强制物理直连旁路）" else "未开启"
         lines.add("1. 物理 Wi-Fi：IP=${wifi.ipv4}，速率=$speedText，网关=$gwText，DNS=$dnsText")
+        lines.add("   无线链路：${wifi.radioMetrics.bandAndStandardText}，${wifi.radioMetrics.signalSummaryText}")
         lines.add("2. 代理/VPN 状态：$vpnText")
         lines.forEach { logStore.append("[体检] $it") }
 
@@ -234,6 +235,10 @@ class CampusLoginEngine(context: Context) {
         }
         lines.add(step5)
         logStore.append("[体检] $step5")
+        val pref = credentialStore.loadPreferredMethod()
+        val step6 = "6. 认证策略：${config.strategyMode.shortTitle}（上次成功：方法${pref.stepIndex}·${pref.shortTitle}）"
+        lines.add(step6)
+        logStore.append("[体检] $step6")
         logStore.append("[体检] ===== 诊断结束 =====")
 
         lines

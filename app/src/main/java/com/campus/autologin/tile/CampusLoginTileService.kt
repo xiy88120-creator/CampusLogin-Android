@@ -46,7 +46,7 @@ class CampusLoginTileService : TileService() {
 
                 status.isOnline -> updateTile(
                     state = Tile.STATE_ACTIVE,
-                    subtitle = "已在线 · ${status.localIp ?: ""}"
+                    subtitle = "已在线 · ${status.latencyText}"
                 )
 
                 else -> updateTile(

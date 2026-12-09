@@ -52,7 +52,9 @@ class QuickLoginActivity : AppCompatActivity() {
                 val result = engine.login(config = config, sourceTag = sourceTag)
                 val last = store.loadLastResult()
                 val toastText = if (last.isConnected) {
-                    "${last.statusLabel} · ${last.speedText} · ${last.latencyText}"
+                    val m = com.campus.autologin.data.AuthStrategyMode.fromId(last.lastSuccessMethodId)
+                    "${last.statusLabel} · ${last.speedText} · ${last.latencyText}" +
+                        if (result is LoginResult.Success) " · ${m.shortTitle}" else ""
                 } else {
                     result.detailMessage
                 }

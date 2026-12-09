@@ -16,7 +16,8 @@ data class LastResultState(
     val isConnected: Boolean = false,
     val pillText: String = "去连接",
     val badgeStyle: WidgetBadgeStyle = WidgetBadgeStyle.NEUTRAL,
-    val bottomText: String = "点击一键认证",
+    val speedText: String = "点击打开Wi-Fi",
+    val latencyText: String = "--",
     val updatedAtMillis: Long = 0L
 )
 

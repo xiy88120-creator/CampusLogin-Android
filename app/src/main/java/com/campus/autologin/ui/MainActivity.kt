@@ -300,7 +300,7 @@ class MainActivity : AppCompatActivity() {
     private fun formatWifiHeaderLine(status: NetworkStatus): String {
         if (!status.hasWifi) return "Wi-Fi IP: 未连接"
         val gwPart = status.gateway?.let { " · 网关 $it" }.orEmpty()
-        val speedPart = if (status.isOnline) " · ${status.speedSummary}" else ""
+        val speedPart = if (status.isOnline) " · ${status.summaryText}" else ""
         val vpnPart = if (status.isVpnActive) " · 旁路VPN" else ""
         return "IP: ${status.localIp}$gwPart$speedPart$vpnPart"
     }
@@ -319,9 +319,10 @@ class MainActivity : AppCompatActivity() {
                         credentialStore.updateLastResult(
                             statusLabel = "未连Wi-Fi",
                             isConnected = false,
-                            pillText = "去连接",
+                            pillText = status.pillText,
                             badgeStyle = WidgetBadgeStyle.NEUTRAL,
-                            bottomText = status.bottomText
+                            speedText = status.speedText,
+                            latencyText = status.latencyText
                         )
                         CampusWidgetProvider.refreshAllWidgets(this@MainActivity)
                         applyStatus(
@@ -339,25 +340,27 @@ class MainActivity : AppCompatActivity() {
                             isConnected = true,
                             pillText = status.pillText,
                             badgeStyle = WidgetBadgeStyle.OK,
-                            bottomText = status.bottomText
+                            speedText = status.speedText,
+                            latencyText = status.latencyText
                         )
                         CampusWidgetProvider.refreshAllWidgets(this@MainActivity)
                         applyStatus(
                             badge = "已在线",
                             bgRes = R.color.status_online_bg,
                             fgRes = R.color.status_online_fg,
-                            detail = "当前 Wi-Fi 已正常连通互联网（${status.speedSummary}）。"
+                            detail = "当前 Wi-Fi 已正常连通互联网（${status.summaryText}）。"
                         )
                     }
 
                     else -> {
                         binding.btnWifiPanel.visibility = View.GONE
                         credentialStore.updateLastResult(
-                            statusLabel = "未连接",
+                            statusLabel = "待认证",
                             isConnected = false,
                             pillText = status.pillText,
                             badgeStyle = WidgetBadgeStyle.WARN,
-                            bottomText = status.bottomText
+                            speedText = status.speedText,
+                            latencyText = status.latencyText
                         )
                         CampusWidgetProvider.refreshAllWidgets(this@MainActivity)
                         val portalHint = status.detectedPortalHost?.let {

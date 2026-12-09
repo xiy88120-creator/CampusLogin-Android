@@ -15,10 +15,9 @@ import com.campus.autologin.data.WidgetBadgeStyle
 import com.campus.autologin.ui.QuickLoginActivity
 
 /**
- * 横向 1x2 桌面快捷微件：
- * - 左侧 Wi-Fi 图标亮/暗直观表示已连接 / 未连接
- * - 第一行：连接状态 + 右侧延迟/速率/认证胶囊徽章
- * - 第二行：上下行实时网速（或 IP/提示）
+ * 横向 1x2 桌面快捷微件（上下双层左右对齐，外层透明留白与桌面软件图标齐平）：
+ * - 第一行：亮/暗 Wi-Fi 圆标 + 连接状态 | 协商速率/操作胶囊
+ * - 第二行：上下行实时网速（或脱敏 IP） | 外网延迟 (ms)
  */
 class CampusWidgetProvider : AppWidgetProvider() {
 
@@ -52,18 +51,20 @@ class CampusWidgetProvider : AppWidgetProvider() {
                             isConnected = true,
                             pillText = pill,
                             badgeStyle = WidgetBadgeStyle.OK,
-                            bottomText = "↓0K/s ↑0K/s"
+                            speedText = "↓0K/s ↑0K/s",
+                            latencyText = last.latencyText.takeIf { it != "--" && it != "未放行" } ?: "在线"
                         )
                     }
                 }
 
                 snapshot.hasWifi -> {
                     store.updateLastResult(
-                        statusLabel = "未连接",
+                        statusLabel = "待认证",
                         isConnected = false,
                         pillText = "点此联网",
                         badgeStyle = WidgetBadgeStyle.WARN,
-                        bottomText = resolver.formatMaskedIpHint(snapshot.ipv4)
+                        speedText = resolver.formatMaskedIp(snapshot.ipv4),
+                        latencyText = "未放行"
                     )
                 }
 
@@ -74,7 +75,8 @@ class CampusWidgetProvider : AppWidgetProvider() {
                             isConnected = false,
                             pillText = "去连接",
                             badgeStyle = WidgetBadgeStyle.NEUTRAL,
-                            bottomText = "点击打开或刷新"
+                            speedText = "点击打开Wi-Fi",
+                            latencyText = "--"
                         )
                     }
                 }
@@ -109,6 +111,10 @@ class CampusWidgetProvider : AppWidgetProvider() {
                 context,
                 if (last.isConnected) R.color.text_primary else R.color.text_secondary
             )
+            val latencyColor = ContextCompat.getColor(
+                context,
+                if (last.isConnected) R.color.status_online_fg else R.color.text_secondary
+            )
 
             val (pillBgRes, pillFgColorRes) = when (last.badgeStyle) {
                 WidgetBadgeStyle.OK -> R.drawable.bg_widget_pill_ok to R.color.status_online_fg
@@ -136,7 +142,9 @@ class CampusWidgetProvider : AppWidgetProvider() {
                 setTextViewText(R.id.tvWidgetPill, last.pillText)
                 setTextColor(R.id.tvWidgetPill, pillFgColor)
                 setInt(R.id.tvWidgetPill, "setBackgroundResource", pillBgRes)
-                setTextViewText(R.id.tvWidgetBottom, last.bottomText)
+                setTextViewText(R.id.tvWidgetSpeed, last.speedText)
+                setTextViewText(R.id.tvWidgetLatency, last.latencyText)
+                setTextColor(R.id.tvWidgetLatency, latencyColor)
                 setOnClickPendingIntent(R.id.widgetRoot, pendingIntent)
             }
 

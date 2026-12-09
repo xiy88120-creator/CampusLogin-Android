@@ -228,14 +228,16 @@ class SecureCredentialStore(context: Context) {
         isConnected: Boolean,
         pillText: String,
         badgeStyle: WidgetBadgeStyle,
-        bottomText: String
+        speedText: String,
+        latencyText: String
     ) {
         prefs.edit()
             .putString(KEY_LAST_STATUS_LABEL, statusLabel)
             .putBoolean(KEY_LAST_STATUS_OK, isConnected)
             .putString(KEY_LAST_PILL_TEXT, pillText)
             .putString(KEY_LAST_BADGE_STYLE, badgeStyle.name)
-            .putString(KEY_LAST_BOTTOM_TEXT, bottomText)
+            .putString(KEY_LAST_SPEED_TEXT, speedText)
+            .putString(KEY_LAST_LATENCY_TEXT, latencyText)
             .putLong(KEY_LAST_STATUS_TIME, System.currentTimeMillis())
             .apply()
     }
@@ -251,7 +253,8 @@ class SecureCredentialStore(context: Context) {
             isConnected = prefs.getBoolean(KEY_LAST_STATUS_OK, false),
             pillText = prefs.getString(KEY_LAST_PILL_TEXT, "去连接") ?: "去连接",
             badgeStyle = badgeStyle,
-            bottomText = prefs.getString(KEY_LAST_BOTTOM_TEXT, "点击一键认证") ?: "点击一键认证",
+            speedText = prefs.getString(KEY_LAST_SPEED_TEXT, "点击打开Wi-Fi") ?: "点击打开Wi-Fi",
+            latencyText = prefs.getString(KEY_LAST_LATENCY_TEXT, "--") ?: "--",
             updatedAtMillis = prefs.getLong(KEY_LAST_STATUS_TIME, 0L)
         )
     }
@@ -326,7 +329,8 @@ class SecureCredentialStore(context: Context) {
         private const val KEY_LAST_STATUS_OK = "last_status_ok"
         private const val KEY_LAST_PILL_TEXT = "last_pill_text"
         private const val KEY_LAST_BADGE_STYLE = "last_badge_style"
-        private const val KEY_LAST_BOTTOM_TEXT = "last_bottom_text"
+        private const val KEY_LAST_SPEED_TEXT = "last_speed_text"
+        private const val KEY_LAST_LATENCY_TEXT = "last_latency_text"
         private const val KEY_LAST_STATUS_TIME = "last_status_time"
     }
 }

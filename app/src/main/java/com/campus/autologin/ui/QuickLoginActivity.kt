@@ -1,18 +1,21 @@
 package com.campus.autologin.ui
 
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.campus.autologin.core.CampusLoginEngine
+import com.campus.autologin.core.LoginResult
 import com.campus.autologin.data.SecureCredentialStore
 import com.campus.autologin.databinding.ActivityQuickLoginBinding
 import kotlinx.coroutines.launch
 
 /**
  * 透明极速认证闪连页：由桌面小组件或长按图标快捷方式唤起，
- * 在前台完成认证并弹窗提示后自动关闭，避免 Android 14+ 后台网络限制同时做到零常驻。
+ * 在前台完成并发认证并弹窗提示后自动关闭；若未连 Wi-Fi 或租约异常可直接拉起系统 Wi-Fi 面板。
  */
 class QuickLoginActivity : AppCompatActivity() {
 
@@ -49,7 +52,7 @@ class QuickLoginActivity : AppCompatActivity() {
                 val result = engine.login(config = config, sourceTag = sourceTag)
                 val last = store.loadLastResult()
                 val toastText = if (last.isConnected) {
-                    "${last.statusLabel} · ${last.bottomText}"
+                    "${last.statusLabel} · ${last.speedText} · ${last.latencyText}"
                 } else {
                     result.detailMessage
                 }
@@ -58,10 +61,30 @@ class QuickLoginActivity : AppCompatActivity() {
                     toastText,
                     Toast.LENGTH_SHORT
                 ).show()
+
+                if (result is LoginResult.NoWifi || result is LoginResult.PortalNotReadyBadDhcp) {
+                    openWifiPanel()
+                }
             } finally {
                 finish()
                 @Suppress("DEPRECATION")
                 overridePendingTransition(0, 0)
+            }
+        }
+    }
+
+    private fun openWifiPanel() {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Intent(Settings.Panel.ACTION_WIFI)
+        } else {
+            Intent(Settings.ACTION_WIFI_SETTINGS)
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+            } catch (_: Exception) {
             }
         }
     }

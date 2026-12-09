@@ -23,11 +23,17 @@ data class LocalWifiSnapshot(
     val linkSpeedMbps: Int
 )
 
+data class TrafficSampleStart(
+    val rxBytes: Long,
+    val txBytes: Long,
+    val timestampMs: Long
+)
+
 data class TrafficAndLatencySnapshot(
     val pillText: String,
-    val bottomText: String,
-    val summaryText: String,
-    val latencyMs: Int
+    val speedText: String,
+    val latencyText: String,
+    val summaryText: String
 )
 
 data class WifiNetworkInfo(
@@ -118,58 +124,58 @@ class WifiNetworkResolver(context: Context) {
         )
     }
 
+    fun beginTrafficSample(): TrafficSampleStart {
+        return TrafficSampleStart(
+            rxBytes = TrafficStats.getTotalRxBytes(),
+            txBytes = TrafficStats.getTotalTxBytes(),
+            timestampMs = System.currentTimeMillis()
+        )
+    }
+
     /**
-     * 采样下行/上行实时网速，并探测外网 TCP 443 延迟（ms），为 1x2 小组件生成饱满且不截断的双行展示文案。
+     * 复用认证/检测期间的时间窗口采样实时上下行网速（若窗口不足 250ms 才短补），同时并行测外网延迟（ms）。
      */
-    suspend fun measureTrafficAndLatency(
+    suspend fun finishTrafficAndLatency(
         network: Network,
         linkSpeedMbps: Int,
-        sampleDurationMs: Long = 450L
+        startSample: TrafficSampleStart,
+        knownLatencyMs: Int = -1
     ): TrafficAndLatencySnapshot {
-        val rttMs = measureTcpLatencyMs(network)
+        val elapsed = System.currentTimeMillis() - startSample.timestampMs
+        if (elapsed < 260L) {
+            delay(260L - elapsed)
+        }
 
-        val rx1 = TrafficStats.getTotalRxBytes()
-        val tx1 = TrafficStats.getTotalTxBytes()
-        val t1 = System.currentTimeMillis()
+        val rttMs = if (knownLatencyMs > 0) knownLatencyMs else measureTcpLatencyMs(network)
+        val rx2 = TrafficStats.getTotalRxBytes()
+        val tx2 = TrafficStats.getTotalTxBytes()
+        val dtMs = (System.currentTimeMillis() - startSample.timestampMs).coerceAtLeast(1L)
+
         var rxBps = 0L
         var txBps = 0L
-
-        if (rx1 != TrafficStats.UNSUPPORTED.toLong() && tx1 != TrafficStats.UNSUPPORTED.toLong()) {
-            delay(sampleDurationMs)
-            val rx2 = TrafficStats.getTotalRxBytes()
-            val tx2 = TrafficStats.getTotalTxBytes()
-            val dtMs = (System.currentTimeMillis() - t1).coerceAtLeast(1L)
-            if (rx2 >= rx1) rxBps = ((rx2 - rx1) * 1000L) / dtMs
-            if (tx2 >= tx1) txBps = ((tx2 - tx1) * 1000L) / dtMs
+        val unsupported = TrafficStats.UNSUPPORTED.toLong()
+        if (startSample.rxBytes != unsupported && startSample.txBytes != unsupported &&
+            rx2 != unsupported && tx2 != unsupported
+        ) {
+            if (rx2 >= startSample.rxBytes) rxBps = ((rx2 - startSample.rxBytes) * 1000L) / dtMs
+            if (tx2 >= startSample.txBytes) txBps = ((tx2 - startSample.txBytes) * 1000L) / dtMs
         }
 
-        val hasActiveTraffic = rxBps >= 2048L || txBps >= 2048L
-        val pillText = when {
-            hasActiveTraffic && rttMs > 0 -> "${rttMs}ms"
-            linkSpeedMbps > 0 -> "${linkSpeedMbps}M"
-            rttMs > 0 -> "${rttMs}ms"
-            else -> "在线"
-        }
+        val pillText = if (linkSpeedMbps > 0) "${linkSpeedMbps}M" else "在线"
+        val speedText = "↓${formatCompactRate(rxBps)} ↑${formatCompactRate(txBps)}"
+        val latencyText = if (rttMs > 0) "${rttMs}ms" else "--"
 
-        val bottomText = when {
-            hasActiveTraffic -> "↓${formatCompactRate(rxBps)} ↑${formatCompactRate(txBps)}"
-            rttMs > 0 -> "↓0K/s · 延迟${rttMs}ms"
-            else -> "↓0K/s ↑0K/s"
-        }
-
-        val summaryText = when {
-            hasActiveTraffic -> "↓${formatCompactRate(rxBps)} ↑${formatCompactRate(txBps)}"
-            linkSpeedMbps > 0 && rttMs > 0 -> "${linkSpeedMbps} Mbps · ${rttMs}ms"
-            linkSpeedMbps > 0 -> "$linkSpeedMbps Mbps"
-            rttMs > 0 -> "延迟 ${rttMs}ms"
-            else -> "在线"
+        val summaryText = buildString {
+            append(speedText)
+            if (linkSpeedMbps > 0) append(" · ${linkSpeedMbps}M")
+            if (rttMs > 0) append(" · ${rttMs}ms")
         }
 
         return TrafficAndLatencySnapshot(
             pillText = pillText,
-            bottomText = bottomText,
-            summaryText = summaryText,
-            latencyMs = rttMs
+            speedText = speedText,
+            latencyText = latencyText,
+            summaryText = summaryText
         )
     }
 
@@ -178,7 +184,7 @@ class WifiNetworkResolver(context: Context) {
             val start = System.currentTimeMillis()
             try {
                 network.socketFactory.createSocket().use { socket ->
-                    socket.connect(InetSocketAddress(host, 443), 800)
+                    socket.connect(InetSocketAddress(host, 443), 700)
                 }
                 return (System.currentTimeMillis() - start).toInt().coerceAtLeast(1)
             } catch (_: Exception) {
@@ -203,13 +209,13 @@ class WifiNetworkResolver(context: Context) {
         }
     }
 
-    fun formatMaskedIpHint(ipv4: String?): String {
-        if (ipv4.isNullOrBlank()) return "待认证 · 点击放行"
+    fun formatMaskedIp(ipv4: String?): String {
+        if (ipv4.isNullOrBlank()) return "待认证"
         val parts = ipv4.split('.')
         return if (parts.size == 4) {
-            "${parts[0]}.${parts[1]}.*.* 待认证"
+            "${parts[0]}.${parts[1]}.*.*"
         } else {
-            "$ipv4 待认证"
+            ipv4
         }
     }
 

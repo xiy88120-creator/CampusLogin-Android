@@ -4,6 +4,8 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -12,7 +14,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * 使用 Android Keystore (AES-256-GCM) 加密保存校园网密码，并缓存自动学到的网关参数与手机真实 MAC。
+ * 使用 Android Keystore (AES-256-GCM) 加密保存校园网账号密码、多账号预设及自动学到的网关参数。
  */
 class SecureCredentialStore(context: Context) {
 
@@ -45,6 +47,7 @@ class SecureCredentialStore(context: Context) {
         val nasIp = prefs.getString(KEY_CACHED_NAS_IP, null)
             ?.takeIf { it.isNotBlank() }
             ?: AppConfig.DEFAULT_NAS_IP
+        val autoLoginOnOpen = prefs.getBoolean(KEY_AUTO_LOGIN_ON_OPEN, true)
 
         return AppConfig(
             username = username,
@@ -54,18 +57,18 @@ class SecureCredentialStore(context: Context) {
             defaultPortalPort = port,
             fallbackMac = fallbackMac,
             cachedWlanAcName = wlanAcName,
-            cachedNasIp = nasIp
+            cachedNasIp = nasIp,
+            autoLoginOnOpen = autoLoginOnOpen
         )
     }
 
-    fun saveConfig(config: AppConfig) {
-        val encryptedPassword = if (config.password.isNotEmpty()) {
-            encrypt(config.password)
-        } else {
-            ""
-        }
+    fun saveConfig(config: AppConfig, rememberAccount: Boolean = true) {
+        val cleanUser = config.username.trim()
+        val cleanPass = config.password.trim()
+        val encryptedPassword = if (cleanPass.isNotEmpty()) encrypt(cleanPass) else ""
+
         prefs.edit()
-            .putString(KEY_USERNAME, config.username.trim())
+            .putString(KEY_USERNAME, cleanUser)
             .putString(KEY_PASSWORD_ENC, encryptedPassword)
             .putString(
                 KEY_ALLOWED_PORTAL_REGEX,
@@ -88,11 +91,103 @@ class SecureCredentialStore(context: Context) {
                 KEY_CACHED_NAS_IP,
                 config.cachedNasIp.trim().ifEmpty { AppConfig.DEFAULT_NAS_IP }
             )
+            .putBoolean(KEY_AUTO_LOGIN_ON_OPEN, config.autoLoginOnOpen)
             .apply()
+
+        if (rememberAccount && cleanUser.isNotEmpty() && cleanPass.isNotEmpty()) {
+            upsertSavedAccount(AccountProfile(cleanUser, cleanPass))
+        }
+    }
+
+    fun setAutoLoginOnOpen(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_LOGIN_ON_OPEN, enabled).apply()
+    }
+
+    fun loadSavedAccounts(): List<AccountProfile> {
+        val enc = prefs.getString(KEY_ACCOUNTS_ENC, "").orEmpty()
+        if (enc.isBlank()) return emptyList()
+        val rawJson = decrypt(enc) ?: return emptyList()
+        return try {
+            val array = JSONArray(rawJson)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val u = obj.optString("u").trim()
+                    val p = obj.optString("p").trim()
+                    if (u.isNotEmpty() && p.isNotEmpty()) {
+                        add(AccountProfile(u, p))
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveAccountsList(accounts: List<AccountProfile>) {
+        if (accounts.isEmpty()) {
+            prefs.edit().remove(KEY_ACCOUNTS_ENC).apply()
+            return
+        }
+        val array = JSONArray()
+        accounts.take(MAX_SAVED_ACCOUNTS).forEach { acc ->
+            array.put(
+                JSONObject().apply {
+                    put("u", acc.username)
+                    put("p", acc.password)
+                }
+            )
+        }
+        prefs.edit().putString(KEY_ACCOUNTS_ENC, encrypt(array.toString())).apply()
+    }
+
+    private fun upsertSavedAccount(account: AccountProfile) {
+        val current = loadSavedAccounts().filterNot { it.username == account.username }.toMutableList()
+        current.add(0, account)
+        saveAccountsList(current)
+    }
+
+    fun switchAccount(username: String): AppConfig? {
+        val target = loadSavedAccounts().firstOrNull { it.username == username } ?: return null
+        val updated = loadConfig().copy(username = target.username, password = target.password)
+        saveConfig(updated, rememberAccount = true)
+        return updated
+    }
+
+    fun removeAccount(username: String) {
+        val remaining = loadSavedAccounts().filterNot { it.username == username }
+        saveAccountsList(remaining)
     }
 
     /**
-     * 当成功从网关 302 跳转中抓到真实参数时，自动缓存以备后续兜底直连使用。
+     * 导入电脑端 config.json（支持识别 username、allowedPortalRegex、password）。
+     * 若电脑端仅含加密的 passwordDpapi，仍会导入账号与网关正则并提示补充密码。
+     */
+    fun importDesktopConfigJson(rawJson: String): Pair<AppConfig, Boolean> {
+        val json = JSONObject(rawJson.trim())
+        val current = loadConfig()
+        val importedUser = json.optString("username", current.username).trim()
+            .ifEmpty { current.username }
+        val importedRegex = json.optString("allowedPortalRegex", current.allowedPortalRegex).trim()
+            .ifEmpty { current.allowedPortalRegex }
+        val rawPwd = json.optString("password", "").trim()
+        val hasPlainPassword = rawPwd.isNotEmpty() && rawPwd != "YOUR_PASSWORD_HERE"
+        val finalPwd = if (hasPlainPassword) rawPwd else current.password
+
+        // 校验正则合法性
+        Regex(importedRegex)
+
+        val updated = current.copy(
+            username = importedUser,
+            password = finalPwd,
+            allowedPortalRegex = importedRegex
+        )
+        saveConfig(updated, rememberAccount = hasPlainPassword)
+        return updated to hasPlainPassword
+    }
+
+    /**
+     * 当成功从网关 302 / HTML 跳转中抓到真实参数时，自动缓存以备后续兜底直连使用。
      */
     fun cacheDiscoveredPortalParams(
         userMac: String?,
@@ -128,11 +223,20 @@ class SecureCredentialStore(context: Context) {
         }
     }
 
-    fun clearCredentials() {
+    fun updateLastResult(shortStatus: String, isSuccess: Boolean) {
         prefs.edit()
-            .remove(KEY_USERNAME)
-            .remove(KEY_PASSWORD_ENC)
+            .putString(KEY_LAST_STATUS_LABEL, shortStatus)
+            .putBoolean(KEY_LAST_STATUS_OK, isSuccess)
+            .putLong(KEY_LAST_STATUS_TIME, System.currentTimeMillis())
             .apply()
+    }
+
+    fun loadLastResult(): LastResultState {
+        return LastResultState(
+            shortStatus = prefs.getString(KEY_LAST_STATUS_LABEL, "点击认证") ?: "点击认证",
+            isSuccess = prefs.getBoolean(KEY_LAST_STATUS_OK, false),
+            updatedAtMillis = prefs.getLong(KEY_LAST_STATUS_TIME, 0L)
+        )
     }
 
     private fun getOrCreateSecretKey(): SecretKey {
@@ -188,15 +292,21 @@ class SecureCredentialStore(context: Context) {
         private const val KEY_ALIAS = "campus_login_aes_key_v1"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_TAG_LENGTH_BITS = 128
+        private const val MAX_SAVED_ACCOUNTS = 6
 
         private const val PREFS_NAME = "campus_login_secure_prefs"
         private const val KEY_USERNAME = "username"
         private const val KEY_PASSWORD_ENC = "password_enc"
+        private const val KEY_ACCOUNTS_ENC = "accounts_enc"
         private const val KEY_ALLOWED_PORTAL_REGEX = "allowed_portal_regex"
         private const val KEY_DEFAULT_PORTAL_HOST = "default_portal_host"
         private const val KEY_DEFAULT_PORTAL_PORT = "default_portal_port"
         private const val KEY_FALLBACK_MAC = "fallback_mac"
         private const val KEY_CACHED_WLAN_AC_NAME = "cached_wlan_ac_name"
         private const val KEY_CACHED_NAS_IP = "cached_nas_ip"
+        private const val KEY_AUTO_LOGIN_ON_OPEN = "auto_login_on_open"
+        private const val KEY_LAST_STATUS_LABEL = "last_status_label"
+        private const val KEY_LAST_STATUS_OK = "last_status_ok"
+        private const val KEY_LAST_STATUS_TIME = "last_status_time"
     }
 }

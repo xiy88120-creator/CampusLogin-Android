@@ -1,5 +1,16 @@
 package com.campus.autologin.data
 
+data class AccountProfile(
+    val username: String,
+    val password: String
+)
+
+data class LastResultState(
+    val shortStatus: String = "点击认证",
+    val isSuccess: Boolean = false,
+    val updatedAtMillis: Long = 0L
+)
+
 data class AppConfig(
     val username: String = "",
     val password: String = "",
@@ -8,7 +19,8 @@ data class AppConfig(
     val defaultPortalPort: Int = DEFAULT_PORTAL_PORT,
     val fallbackMac: String = "",
     val cachedWlanAcName: String = DEFAULT_WLAN_AC_NAME,
-    val cachedNasIp: String = DEFAULT_NAS_IP
+    val cachedNasIp: String = DEFAULT_NAS_IP,
+    val autoLoginOnOpen: Boolean = true
 ) {
     val hasCredentials: Boolean
         get() = username.isNotBlank() && password.isNotBlank()

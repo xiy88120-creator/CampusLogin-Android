@@ -49,9 +49,12 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: CampusLogin Android (最新构建)
+          name: CampusLogin Android v2.0.0 (最新构建)
           body: |
-            由 GitHub Actions 自动构建的轻量校园网快连安装包。
-            点击下方 **CampusLogin-debug.apk** 即可直接下载安装（无需解压）。
+            由 GitHub Actions 自动构建的轻量校园网快连安装包（零后台常驻、免解压直装）。
+            - 支持打开即连、下拉状态栏快捷磁贴、2×1 桌面小组件、长按图标极速联网
+            - 支持物理 Wi-Fi 绑定直连（旁路 VPN/流量）、自动缓存真实 MAC、网络全链路体检、多账号快捷切换与电脑端 config.json 导入
+
+            点击下方 **CampusLogin-debug.apk** 即可直接下载安装。
           files: CampusLogin-debug.apk
           make_latest: true

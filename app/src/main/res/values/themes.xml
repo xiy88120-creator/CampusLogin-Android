@@ -5,4 +5,15 @@
         <item name="colorOnPrimary">@color/brand_on_primary</item>
         <item name="android:windowBackground">@color/surface_bg</item>
     </style>
+
+    <style name="Theme.CampusLogin.Translucent" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/brand_primary</item>
+        <item name="colorOnPrimary">@color/brand_on_primary</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.25</item>
+    </style>
 </resources>

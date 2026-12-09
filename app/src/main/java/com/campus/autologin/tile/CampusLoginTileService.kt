@@ -13,33 +13,59 @@ import com.campus.autologin.data.SecureCredentialStore
 import com.campus.autologin.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
- * 下拉控制中心快捷磁贴：零后台常驻，点击即刻直连 Wi-Fi 完成校园网认证。
+ * 下拉控制中心快捷磁贴：零后台常驻，展开即刷新状态，点击即刻直连 Wi-Fi 完成校园网认证。
  */
 class CampusLoginTileService : TileService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var inspectJob: Job? = null
 
     @Volatile
     private var isRunning = false
 
     override fun onStartListening() {
         super.onStartListening()
-        if (!isRunning) {
-            updateTile(
-                state = Tile.STATE_INACTIVE,
-                subtitle = getString(R.string.tile_subtitle_idle)
-            )
+        if (isRunning) return
+
+        inspectJob?.cancel()
+        inspectJob = scope.launch {
+            val engine = CampusLoginEngine(applicationContext)
+            val status = engine.inspectNetwork()
+            if (isRunning) return@launch
+            when {
+                !status.hasWifi -> updateTile(
+                    state = Tile.STATE_INACTIVE,
+                    subtitle = "未连 Wi-Fi"
+                )
+
+                status.isOnline -> updateTile(
+                    state = Tile.STATE_ACTIVE,
+                    subtitle = "已在线 · ${status.localIp ?: ""}"
+                )
+
+                else -> updateTile(
+                    state = Tile.STATE_INACTIVE,
+                    subtitle = getString(R.string.tile_subtitle_idle)
+                )
+            }
         }
+    }
+
+    override fun onStopListening() {
+        inspectJob?.cancel()
+        super.onStopListening()
     }
 
     override fun onClick() {
         super.onClick()
         if (isRunning) return
+        inspectJob?.cancel()
 
         val store = SecureCredentialStore(applicationContext)
         val config = store.loadConfig()
@@ -103,6 +129,9 @@ class CampusLoginTileService : TileService() {
         tile.state = state
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = subtitle
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            tile.stateDescription = subtitle
         }
         tile.updateTile()
     }

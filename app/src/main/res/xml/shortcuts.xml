@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_tile_wifi"
+        android:shortcutId="quick_campus_login"
+        android:shortcutLongLabel="@string/shortcut_long_label"
+        android:shortcutShortLabel="@string/shortcut_short_label">
+        <intent
+            android:action="com.campus.autologin.ACTION_QUICK_LOGIN"
+            android:targetClass="com.campus.autologin.ui.QuickLoginActivity"
+            android:targetPackage="com.campus.autologin" />
+    </shortcut>
+</shortcuts>

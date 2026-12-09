@@ -4,20 +4,30 @@
     <string name="tile_label">校园网联网</string>
     <string name="tile_subtitle_idle">点击一键认证</string>
     <string name="tile_subtitle_working">正在认证...</string>
+    <string name="shortcut_short_label">极速联网</string>
+    <string name="shortcut_long_label">校园网极速一键认证</string>
+    <string name="widget_label">校园网快连</string>
+    <string name="widget_desc">点击即可直连 Wi-Fi 认证校园网（零后台耗电）</string>
+    <string name="quick_login_working">正在极速认证校园网...</string>
 
-    <string name="subtitle_app">无后台常驻 · 直连 Wi-Fi 认证</string>
+    <string name="subtitle_app">零后台常驻 · 物理 Wi-Fi 直连</string>
+    <string name="btn_diagnose">网络体检</string>
     <string name="btn_login_now">一键认证联网</string>
     <string name="btn_check_status">检测状态</string>
     <string name="btn_wifi_panel">开关 / 重连 Wi-Fi（刷新租约）</string>
+    <string name="switch_auto_on_open">打开 App 时自动认证（零后台）</string>
+
     <string name="section_account">校园网账号配置</string>
+    <string name="label_saved_accounts">快捷切换账号（长按可删除）</string>
     <string name="hint_username">校园网账号</string>
     <string name="hint_password">上网密码（Android Keystore 加密存储）</string>
     <string name="btn_save">保存凭据</string>
     <string name="btn_advanced">高级设置</string>
 
-    <string name="section_tile">下拉状态栏快捷磁贴</string>
-    <string name="tile_desc">无后台驻留、零耗电。连上校园网 Wi-Fi 后，直接下拉控制中心点击「校园网联网」即可秒连。</string>
+    <string name="section_tile">快捷方式与桌面微件</string>
+    <string name="tile_desc">零后台常驻、零额外耗电。支持下拉快捷开关、桌面 2×1 小组件，以及长按 App 图标「极速联网」。</string>
     <string name="btn_add_tile">添加到下拉快捷开关</string>
+    <string name="btn_add_widget">添加桌面快捷小组件</string>
     <string name="tile_manual_hint">提示：在手机下拉控制中心点击「编辑」，将「校园网联网」拖到常用区域即可。</string>
 
     <string name="section_logs">最近运行日志</string>
@@ -29,7 +39,8 @@
     <string name="hint_portal_regex">允许认证网关正则（防钓鱼校验）</string>
     <string name="hint_default_host">默认认证服务器 IP</string>
     <string name="hint_default_port">默认认证端口</string>
-    <string name="hint_fallback_mac">备用 MAC（可选，通常留空即可）</string>
+    <string name="hint_fallback_mac">备用 MAC（留空将在认证时自动学习缓存）</string>
+    <string name="btn_import_desktop_json">从剪贴板导入电脑端 config.json</string>
     <string name="btn_confirm">确定</string>
     <string name="btn_cancel">取消</string>
     <string name="btn_reset_default">恢复默认</string>

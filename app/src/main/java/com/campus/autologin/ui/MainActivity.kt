@@ -1,6 +1,7 @@
 package com.campus.autologin.ui
 
 import android.app.StatusBarManager
+import android.appwidget.AppWidgetManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -24,12 +25,15 @@ import androidx.lifecycle.lifecycleScope
 import com.campus.autologin.R
 import com.campus.autologin.core.CampusLoginEngine
 import com.campus.autologin.core.LoginResult
+import com.campus.autologin.core.NetworkStatus
 import com.campus.autologin.data.AppConfig
 import com.campus.autologin.data.LogStore
 import com.campus.autologin.data.SecureCredentialStore
 import com.campus.autologin.databinding.ActivityMainBinding
 import com.campus.autologin.databinding.DialogAdvancedSettingsBinding
 import com.campus.autologin.tile.CampusLoginTileService
+import com.campus.autologin.widget.CampusWidgetProvider
+import com.google.android.material.chip.Chip
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.launch
 
@@ -42,6 +46,7 @@ class MainActivity : AppCompatActivity() {
 
     private var currentConfig: AppConfig = AppConfig()
     private var isBusy = false
+    private var autoLoginConsumedThisSession = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -57,15 +62,20 @@ class MainActivity : AppCompatActivity() {
 
         loadSavedConfigToUi()
         setupListeners()
-        setupTileCard()
+        setupQuickAccessCard()
+        refreshSavedAccountChips()
         refreshLogsView()
     }
 
     override fun onResume() {
         super.onResume()
+        refreshSavedAccountChips()
         refreshLogsView()
         if (!isBusy) {
-            runNetworkCheck(silent = true)
+            val allowAutoLogin = !autoLoginConsumedThisSession &&
+                currentConfig.autoLoginOnOpen &&
+                currentConfig.hasCredentials
+            runNetworkCheck(silent = true, triggerAutoLoginIfNeeded = allowAutoLogin)
         }
     }
 
@@ -88,12 +98,14 @@ class MainActivity : AppCompatActivity() {
         currentConfig = credentialStore.loadConfig()
         binding.etUsername.setText(currentConfig.username)
         binding.etPassword.setText(currentConfig.password)
+        binding.switchAutoOnOpen.isChecked = currentConfig.autoLoginOnOpen
     }
 
     private fun collectConfigFromUi(): AppConfig {
         return currentConfig.copy(
             username = binding.etUsername.text?.toString()?.trim().orEmpty(),
-            password = binding.etPassword.text?.toString()?.trim().orEmpty()
+            password = binding.etPassword.text?.toString()?.trim().orEmpty(),
+            autoLoginOnOpen = binding.switchAutoOnOpen.isChecked
         )
     }
 
@@ -107,16 +119,28 @@ class MainActivity : AppCompatActivity() {
             }
             currentConfig = config
             credentialStore.saveConfig(config)
+            refreshSavedAccountChips()
+            CampusWidgetProvider.refreshAllWidgets(this)
             runLogin(config)
         }
 
         binding.btnCheck.setOnClickListener {
             if (isBusy) return@setOnClickListener
-            runNetworkCheck(silent = false)
+            runNetworkCheck(silent = false, triggerAutoLoginIfNeeded = false)
+        }
+
+        binding.btnDiagnose.setOnClickListener {
+            if (isBusy) return@setOnClickListener
+            runFullDiagnostics()
         }
 
         binding.btnWifiPanel.setOnClickListener {
             openWifiPanel()
+        }
+
+        binding.switchAutoOnOpen.setOnCheckedChangeListener { _, isChecked ->
+            currentConfig = currentConfig.copy(autoLoginOnOpen = isChecked)
+            credentialStore.setAutoLoginOnOpen(isChecked)
         }
 
         binding.btnSave.setOnClickListener {
@@ -127,7 +151,9 @@ class MainActivity : AppCompatActivity() {
             }
             currentConfig = config
             credentialStore.saveConfig(config)
-            logStore.append("[配置] 账号与加密密码已更新。")
+            refreshSavedAccountChips()
+            CampusWidgetProvider.refreshAllWidgets(this)
+            logStore.append("[配置] 账号与加密密码已更新 (${config.username})。")
             refreshLogsView()
             showToast("凭据已加密保存")
         }
@@ -154,7 +180,54 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun setupTileCard() {
+    private fun refreshSavedAccountChips() {
+        val accounts = credentialStore.loadSavedAccounts()
+        val group = binding.chipGroupAccounts
+        group.removeAllViews()
+
+        if (accounts.size <= 1 && accounts.firstOrNull()?.username == currentConfig.username) {
+            binding.layoutSavedAccounts.visibility = View.GONE
+            return
+        }
+        if (accounts.isEmpty()) {
+            binding.layoutSavedAccounts.visibility = View.GONE
+            return
+        }
+
+        binding.layoutSavedAccounts.visibility = View.VISIBLE
+        for (acc in accounts) {
+            val chip = Chip(this).apply {
+                text = acc.username
+                isCheckable = true
+                isChecked = acc.username == currentConfig.username
+                setOnClickListener {
+                    val switched = credentialStore.switchAccount(acc.username) ?: return@setOnClickListener
+                    currentConfig = switched
+                    binding.etUsername.setText(switched.username)
+                    binding.etPassword.setText(switched.password)
+                    refreshSavedAccountChips()
+                    CampusWidgetProvider.refreshAllWidgets(this@MainActivity)
+                    showToast("已切换账号：${switched.username}")
+                }
+                setOnLongClickListener {
+                    MaterialAlertDialogBuilder(this@MainActivity)
+                        .setTitle("删除账号记忆")
+                        .setMessage("确定移除保存的账号「${acc.username}」吗？")
+                        .setPositiveButton("删除") { _, _ ->
+                            credentialStore.removeAccount(acc.username)
+                            refreshSavedAccountChips()
+                            showToast("已移除 ${acc.username}")
+                        }
+                        .setNegativeButton("取消", null)
+                        .show()
+                    true
+                }
+            }
+            group.addView(chip)
+        }
+    }
+
+    private fun setupQuickAccessCard() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             binding.btnAddTile.visibility = View.VISIBLE
             binding.btnAddTile.setOnClickListener {
@@ -164,6 +237,10 @@ class MainActivity : AppCompatActivity() {
             binding.btnAddTile.visibility = View.GONE
             binding.tvTileDesc.text =
                 "${getString(R.string.tile_desc)}\n\n${getString(R.string.tile_manual_hint)}"
+        }
+
+        binding.btnAddWidget.setOnClickListener {
+            requestPinHomeWidget()
         }
     }
 
@@ -189,6 +266,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun requestPinHomeWidget() {
+        val manager = AppWidgetManager.getInstance(this)
+        if (manager == null || !manager.isRequestPinAppWidgetSupported) {
+            showToast("当前桌面不支持一键添加，请在桌面双指捏合 → 添加小组件中选择「校园网快连」")
+            return
+        }
+        val component = ComponentName(this, CampusWidgetProvider::class.java)
+        val requested = manager.requestPinAppWidget(component, null, null)
+        if (!requested) {
+            showToast("请直接在桌面小组件列表添加「校园网快连」")
+        }
+    }
+
     private fun openWifiPanel() {
         val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             Intent(Settings.Panel.ACTION_WIFI)
@@ -206,14 +296,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun runNetworkCheck(silent: Boolean) {
-        setBusy(true, badgeText = "检测中", detail = "正在通过 Wi-Fi 物理网卡检测连通性...")
+    private fun formatWifiHeaderLine(status: NetworkStatus): String {
+        if (!status.hasWifi) return "Wi-Fi IP: 未连接"
+        val gwPart = status.gateway?.let { " · 网关 $it" }.orEmpty()
+        val vpnPart = if (status.isVpnActive) " · 旁路VPN" else ""
+        return "IP: ${status.localIp}$gwPart$vpnPart"
+    }
+
+    private fun runNetworkCheck(silent: Boolean, triggerAutoLoginIfNeeded: Boolean) {
+        setBusy(true, badgeText = "检测中", detail = "正在通过物理 Wi-Fi 网卡检测连通性...")
         lifecycleScope.launch {
+            var shouldTriggerAutoLogin = false
             try {
-                val status = loginEngine.inspectNetwork()
+                val status = loginEngine.inspectNetwork(currentConfig)
+                binding.tvWifiIp.text = formatWifiHeaderLine(status)
+
                 when {
                     !status.hasWifi -> {
-                        binding.tvWifiIp.text = "Wi-Fi IP: 未连接"
                         binding.btnWifiPanel.visibility = View.VISIBLE
                         applyStatus(
                             badge = "未连 Wi-Fi",
@@ -224,8 +323,9 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     status.isOnline -> {
-                        binding.tvWifiIp.text = "Wi-Fi IP: ${status.localIp}"
                         binding.btnWifiPanel.visibility = View.GONE
+                        credentialStore.updateLastResult("已在线", true)
+                        CampusWidgetProvider.refreshAllWidgets(this@MainActivity)
                         applyStatus(
                             badge = "已在线",
                             bgRes = R.color.status_online_bg,
@@ -235,7 +335,6 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     else -> {
-                        binding.tvWifiIp.text = "Wi-Fi IP: ${status.localIp}"
                         binding.btnWifiPanel.visibility = View.GONE
                         val portalHint = status.detectedPortalHost?.let {
                             "检测到认证网关：$it，点击下方按钮即可一键认证。"
@@ -246,8 +345,13 @@ class MainActivity : AppCompatActivity() {
                             fgRes = R.color.status_pending_fg,
                             detail = portalHint
                         )
+                        if (triggerAutoLoginIfNeeded) {
+                            autoLoginConsumedThisSession = true
+                            shouldTriggerAutoLogin = true
+                        }
                     }
                 }
+
                 if (!silent) {
                     val summary = when {
                         !status.hasWifi -> "未连接 Wi-Fi"
@@ -260,15 +364,19 @@ class MainActivity : AppCompatActivity() {
             } finally {
                 setBusy(false)
             }
+
+            if (shouldTriggerAutoLogin) {
+                runLogin(currentConfig, sourceTag = "启动自动")
+            }
         }
     }
 
-    private fun runLogin(config: AppConfig) {
-        setBusy(true, badgeText = "认证中", detail = "正在绑定 Wi-Fi 网卡向校园网网关发起认证...")
+    private fun runLogin(config: AppConfig, sourceTag: String = "App") {
+        autoLoginConsumedThisSession = true
+        setBusy(true, badgeText = "认证中", detail = "正在绑定物理 Wi-Fi 网卡向校园网网关发起认证...")
         lifecycleScope.launch {
             try {
-                val result = loginEngine.login(config = config, sourceTag = "App")
-                // 若本次认证自动学习并缓存了手机真实 MAC/网关参数，同步刷新内存配置
+                val result = loginEngine.login(config = config, sourceTag = sourceTag)
                 currentConfig = credentialStore.loadConfig()
                 val needWifiAction = result is LoginResult.NoWifi ||
                     result is LoginResult.PortalNotReadyBadDhcp ||
@@ -311,14 +419,36 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun runFullDiagnostics() {
+        setBusy(true, badgeText = "体检中", detail = "正在逐项检测 Wi-Fi、VPN 旁路、门禁跳转与端口可达性...")
+        lifecycleScope.launch {
+            try {
+                val report = loginEngine.runDiagnostics(currentConfig)
+                refreshLogsView()
+                MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle("网络全链路体检结果")
+                    .setMessage(report.joinToString("\n\n"))
+                    .setPositiveButton("知道了", null)
+                    .show()
+            } finally {
+                setBusy(false)
+                runNetworkCheck(silent = true, triggerAutoLoginIfNeeded = false)
+            }
+        }
+    }
+
     private fun showAdvancedDialog() {
         val dialogBinding = DialogAdvancedSettingsBinding.inflate(LayoutInflater.from(this))
+        val macText = currentConfig.fallbackMac.ifBlank { "尚未缓存（首次成功抓包后自动记录）" }
+        dialogBinding.tvLearnedParams.text =
+            "自动学习缓存：\nMAC=$macText\nAC=${currentConfig.cachedWlanAcName} | NAS=${currentConfig.cachedNasIp}"
+
         dialogBinding.etPortalRegex.setText(currentConfig.allowedPortalRegex)
         dialogBinding.etDefaultHost.setText(currentConfig.defaultPortalHost)
         dialogBinding.etDefaultPort.setText(currentConfig.defaultPortalPort.toString())
         dialogBinding.etFallbackMac.setText(currentConfig.fallbackMac)
 
-        MaterialAlertDialogBuilder(this)
+        val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.dialog_advanced_title)
             .setView(dialogBinding.root)
             .setPositiveButton(R.string.btn_confirm) { _, _ ->
@@ -346,7 +476,7 @@ class MainActivity : AppCompatActivity() {
                     defaultPortalPort = port,
                     fallbackMac = mac
                 )
-                credentialStore.saveConfig(currentConfig)
+                credentialStore.saveConfig(currentConfig, rememberAccount = currentConfig.hasCredentials)
                 logStore.append("[配置] 高级网关参数已保存 ($host:$port)。")
                 refreshLogsView()
                 showToast("高级设置已保存")
@@ -356,19 +486,53 @@ class MainActivity : AppCompatActivity() {
                     allowedPortalRegex = AppConfig.DEFAULT_ALLOWED_PORTAL_REGEX,
                     defaultPortalHost = AppConfig.DEFAULT_PORTAL_HOST,
                     defaultPortalPort = AppConfig.DEFAULT_PORTAL_PORT,
-                    fallbackMac = ""
+                    fallbackMac = "",
+                    cachedWlanAcName = AppConfig.DEFAULT_WLAN_AC_NAME,
+                    cachedNasIp = AppConfig.DEFAULT_NAS_IP
                 )
-                credentialStore.saveConfig(currentConfig)
+                credentialStore.saveConfig(currentConfig, rememberAccount = false)
                 showToast("已恢复默认网关参数")
             }
             .setNegativeButton(R.string.btn_cancel, null)
-            .show()
+            .create()
+
+        dialogBinding.btnImportConfig.setOnClickListener {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clipText = clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+            if (clipText.isNullOrBlank()) {
+                showToast("剪贴板为空，请先复制电脑端 config.json 内容")
+                return@setOnClickListener
+            }
+            try {
+                val (imported, hasPass) = credentialStore.importDesktopConfigJson(clipText)
+                currentConfig = imported
+                binding.etUsername.setText(imported.username)
+                if (hasPass) {
+                    binding.etPassword.setText(imported.password)
+                }
+                dialogBinding.etPortalRegex.setText(imported.allowedPortalRegex)
+                refreshSavedAccountChips()
+                logStore.append("[配置] 已导入电脑端 config.json (${imported.username})。")
+                refreshLogsView()
+                dialog.dismiss()
+                if (hasPass) {
+                    showToast("导入成功：账号、密码及网关正则已同步")
+                } else {
+                    showToast("已导入账号「${imported.username}」与网关正则（电脑端密码为 DPAPI 密文，请补充输入一次密码）")
+                }
+            } catch (_: Exception) {
+                showToast("剪贴板内容不是有效的 config.json")
+            }
+        }
+
+        dialog.show()
     }
 
     private fun setBusy(busy: Boolean, badgeText: String? = null, detail: String? = null) {
         isBusy = busy
         binding.btnLogin.isEnabled = !busy
         binding.btnCheck.isEnabled = !busy
+        binding.btnDiagnose.isEnabled = !busy
         binding.progressBar.visibility = if (busy) View.VISIBLE else View.GONE
         if (busy && badgeText != null) {
             applyStatus(

@@ -1,55 +1,22 @@
-# 校园网快连（Android 轻量手动版）
+# 校园网快连 v2.0（Android 零后台轻量版）
 
-由 Windows 端 `CampusLogin`（`login.ps1` v2.5）完整移植而来的轻量原生安卓应用（Kotlin + Material 3，无第三方网络/加密框架冗余依赖）。
+由 Windows 端 `CampusLogin`（`login.ps1` v2.5）全面移植并针对安卓生态深度增强的轻量原生应用（Kotlin + Material 3）。
 
-## 功能特点
+## 核心亮点
 
-- **零后台常驻、零耗电**：不申请自启动、定位或前台服务权限，仅在你点击 App 按钮或**下拉快捷磁贴**时运行。
-- **下拉控制中心快捷磁贴**：支持 Android 13+ 一键添加「校园网联网」快捷开关（Android 8–12 可在控制中心手动编辑添加），连上校园网 Wi-Fi 后下拉一点即可秒连。
-- **物理 Wi-Fi 直连（穿透流量与 VPN）**：通过 `ConnectivityManager` 绑定底层 `TRANSPORT_WIFI` 的 `Network` 对象，并使用 `Proxy.NO_PROXY` 发包，即使手机同时开着 4G/5G 流量或代理/VPN 也能精准命中校园网网关。
-- **纯 IP 探针与防钓鱼白名单**：全程纯 IP 探测零 DNS 阻塞；拿到 302 跳转后先校验网关白名单（默认 `^(219\.148\.210\.33|219\.14[89]\.\d+\.\d+)$`），防止向陌生钓鱼热点发送密码。
-- **硬件级凭据加密**：密码通过 `AndroidKeyStore`（AES-256-GCM）加密后保存在本地，不随云备份外泄。
-- **系统联网状态刷新**：认证成功后主动调用 `reportNetworkConnectivity` 与连通性探针，快速消除状态栏“无互联网连接 / 需要登录”提示。
+- **零后台常驻、零额外耗电**：不申请自启动、定位或后台常驻服务权限，仅在你主动触发时于前台瞬间完成认证。
+- **四大随手秒连入口**：
+  1. **打开 App 自动认证**（可随时在开关中关闭）：点开图标连上网即用，不用二次操作。
+  2. **下拉状态栏快捷磁贴**：展开控制中心自动刷新真实联网状态，一点秒连。
+  3. **2×1 桌面快捷小组件**：App 内一键固定到手机桌面，显示最新状态，点一下即刻认证。
+  4. **长按图标快捷方式**：长按桌面 App 图标呼出「极速联网」，透明闪连不留任务栈。
+- **物理 Wi-Fi 直连（穿透 5G 流量与 VPN）**：显式过滤 `NET_CAPABILITY_NOT_VPN`，绑定底层 `TRANSPORT_WIFI` 网卡并使用 `Proxy.NO_PROXY` 发包，同时开着流量或 Clash/Mihomo 也能精准直连校园网网关。
+- **302 + HTML/JS/Meta 跳转全抓包**：纯 IP 探针零 DNS 阻塞 + Captive Portal 备选探针，同时兼容 HTTP 302、HTML Meta Refresh 与 JS 重定向页面。
+- **自动学习缓存真实 MAC 与网关参数**：首次抓包成功即自动记录 `usermac`、`wlanacname`、`nasip`，即使后续遇到未返 302 的兜底场景也能带真实 MAC 直连。
+- **防钓鱼白名单 & Keystore 加密**：默认仅信任校园网网段（`^(219\.148\.210\.33|219\.14[89]\.\d+\.\d+)$`），密码与多账号预设均采用 `AndroidKeyStore`（AES-256-GCM）硬件级加密保存。
+- **网络全链路体检 & 故障一键处理**：一键诊断 5 步链路状态；假租约或未连 Wi-Fi 时一键唤起系统 Wi-Fi 面板；常见网关报错智能翻译为中文可执行建议；支持粘贴导入电脑端 `config.json`。
 
-## 如何打包成 APK
+## 下载与打包
 
-当前目录仅包含完整项目源码（未在本地下载 Android SDK）。你可以通过以下任一方式生成可安装的 `.apk`：
-
-### 方式一：GitHub Actions 云端打包（免装本机环境）
-1. 在 GitHub 新建一个私有仓库，将本项目全部文件推送到 `main` 分支。
-2. 打开仓库的 **Actions → Build Android APK**（已内置 `.github/workflows/build-apk.yml`）。
-3. 等待约 1–2 分钟构建完成，在产物列表下载 `campus-login-debug-apk` 解压安装即可。
-
-### 方式二：Android Studio 本地打包
-1. 用 Android Studio 打开本项目目录，等待 Gradle 自动同步（Gradle 8.11.1 / JDK 17 / compileSdk 35）。
-2. 菜单栏选择 **Build → Build App Bundle(s) / APK(s) → Build APK(s)**。
-3. 生成的 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。
-
-### 方式三：使用已安装的 Android CLI / Gradle 本地构建
-安装好 JDK 17 与 Android SDK（`platforms;android-35` 与 `build-tools;35.0.0`）后，在项目根目录执行：
-```bash
-gradle assembleDebug
-```
-
-## 工程结构
-
-```text
-campus-login-android/
-├── .github/workflows/build-apk.yml          # GitHub Actions 云端自动构建 APK
-├── gradle/libs.versions.toml                # 依赖版本目录
-├── app/src/main/
-│   ├── AndroidManifest.xml                  # 仅申请 INTERNET / ACCESS_NETWORK_STATE
-│   ├── java/com/campus/autologin/
-│   │   ├── core/
-│   │   │   ├── WifiNetworkResolver.kt       # Wi-Fi Network 定位与系统连通性刷新
-│   │   │   └── CampusLoginEngine.kt         # 纯 IP 探针、白名单校验与 /web/connect 认证
-│   │   ├── data/
-│   │   │   ├── AppConfig.kt                 # 配置模型与默认网关参数
-│   │   │   ├── SecureCredentialStore.kt     # AndroidKeyStore AES-256-GCM 凭据加密
-│   │   │   └── LogStore.kt                  # 主界面与磁贴共享的轻量日志缓存
-│   │   ├── tile/
-│   │   │   └── CampusLoginTileService.kt    # 下拉快捷开关 TileService
-│   │   └── ui/
-│   │       └── MainActivity.kt              # 极简 Material 3 主界面
-│   └── res/                                 # 布局、深浅色主题、图标与明文网络安全策略
-```
+- **直接下载安装包**：前往本仓库 GitHub **Releases** 页面下载 `CampusLogin-debug.apk` 直接安装（每次更新支持直接覆盖安装，保留已存账号与设置）。
+- **本地/云端自行编译**：配置 JDK 17 + Android SDK 35 + Gradle 8.11.1 后运行 `gradle assembleDebug`，或直接推送触发 `.github/workflows/build-apk.yml`。

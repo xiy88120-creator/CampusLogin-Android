@@ -2,10 +2,12 @@ package com.campus.autologin.core
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.TrafficStats
+import android.net.wifi.ScanResult
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -32,9 +34,34 @@ data class TrafficSampleStart(
 data class TrafficAndLatencySnapshot(
     val pillText: String,
     val speedText: String,
+    val downRateText: String,
+    val upRateText: String,
+    val latencyMs: Int,
     val latencyText: String,
     val summaryText: String
 )
+
+data class WifiRadioMetrics(
+    val linkSpeedMbps: Int,
+    val rssiDbm: Int,
+    val signalQualityLabel: String,
+    val frequencyMhz: Int,
+    val bandLabel: String,
+    val standardLabel: String
+) {
+    val bandAndStandardText: String
+        get() = listOf(bandLabel, standardLabel)
+            .filter { it.isNotBlank() && it != "--" }
+            .joinToString(" · ")
+            .ifEmpty { "Wi-Fi 链路" }
+
+    val signalSummaryText: String
+        get() = if (rssiDbm in -120..-1) {
+            "${rssiDbm}dBm · $signalQualityLabel"
+        } else {
+            "信号正常"
+        }
+}
 
 data class WifiNetworkInfo(
     val network: Network,
@@ -43,13 +70,16 @@ data class WifiNetworkInfo(
     val dnsServers: List<String>,
     val isVpnActive: Boolean,
     val isValidatedBySystem: Boolean,
-    val linkSpeedMbps: Int
+    val linkSpeedMbps: Int,
+    val radioMetrics: WifiRadioMetrics
 )
 
 /**
- * 获取当前已连接的物理 Wi-Fi Network 对象、IPv4/网关/DNS、协商速率与实时网速。
- * 显式过滤 VPN 网卡（NET_CAPABILITY_NOT_VPN），即使同时开启了 5G 流量或 Clash/Mihomo，
- * 也能精准绑定到底层物理 Wi-Fi 网卡发送认证请求。
+ * 物理 Wi-Fi 网卡精准绑定与无线链路遥测解析器 v3.0：
+ * 1. 显式过滤 VPN 虚拟网卡（NET_CAPABILITY_NOT_VPN），支持双 WLAN 加速下优选主物理 Wi-Fi
+ * 2. 兼容刚开 Wi-Fi 时的 DHCP 握手等待（onLinkPropertiesChanged 动态监听 IPv4 下发）
+ * 3. 无需定位权限即可提取 2.4G/5G/6G 频段、Wi-Fi 4/5/6/7 协议、RSSI 信号强度与协商速率
+ * 4. 提供安全的进程级物理网卡临时强绑（withProcessBoundToWifi）以穿透国产系统双卡数据加速干扰
  */
 class WifiNetworkResolver(context: Context) {
 
@@ -63,13 +93,13 @@ class WifiNetworkResolver(context: Context) {
         return caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
     }
 
-    suspend fun findActiveWifi(timeoutMs: Long = 450L): WifiNetworkInfo? {
+    suspend fun findActiveWifi(timeoutMs: Long = 900L): WifiNetworkInfo? {
         val instantMatch = findWifiFromAllNetworks()
         if (instantMatch != null) {
             return buildWifiInfo(instantMatch.first, instantMatch.second)
         }
 
-        val deferred = CompletableDeferred<Network?>()
+        val deferred = CompletableDeferred<Pair<Network, String>?>()
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
@@ -77,13 +107,21 @@ class WifiNetworkResolver(context: Context) {
 
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                if (!deferred.isCompleted && extractIpv4(network) != null) {
-                    deferred.complete(network)
+                val ip = extractIpv4(network)
+                if (!deferred.isCompleted && ip != null) {
+                    deferred.complete(network to ip)
+                }
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                val ip = extractIpv4FromLinkProps(linkProperties)
+                if (!deferred.isCompleted && ip != null) {
+                    deferred.complete(network to ip)
                 }
             }
         }
 
-        val wifiNetwork = try {
+        val awaited = try {
             connectivityManager.registerNetworkCallback(request, callback)
             withTimeoutOrNull(timeoutMs) { deferred.await() }
         } catch (_: Exception) {
@@ -93,14 +131,48 @@ class WifiNetworkResolver(context: Context) {
                 connectivityManager.unregisterNetworkCallback(callback)
             } catch (_: Exception) {
             }
-        } ?: findFallbackActiveWifi()
+        } ?: findWifiFromAllNetworks() ?: findFallbackActiveWifi()?.let { net ->
+            extractIpv4(net)?.let { ip -> net to ip }
+        }
 
-        if (wifiNetwork == null) {
+        if (awaited == null) {
             return null
         }
 
-        val ipv4 = extractIpv4(wifiNetwork) ?: return null
-        return buildWifiInfo(wifiNetwork, ipv4)
+        return buildWifiInfo(awaited.first, awaited.second)
+    }
+
+    /**
+     * 刷新同一物理网卡的最新 IPv4（防止 DHCP 续租/切 AP 后仍使用旧 IP）。
+     */
+    fun refreshIpv4(network: Network): String? {
+        return extractIpv4(network) ?: findWifiFromAllNetworks()?.second
+    }
+
+    /**
+     * 临时将当前进程所有底层 Socket 与 DNS 解析强制锁定至物理 Wi-Fi 网卡，执行完毕后自动恢复。
+     */
+    suspend fun <T> withProcessBoundToWifi(network: Network, block: suspend () -> T): T {
+        val previous = try {
+            connectivityManager.boundNetworkForProcess
+        } catch (_: Exception) {
+            null
+        }
+        var boundChanged = false
+        try {
+            if (previous != network) {
+                boundChanged = runCatching {
+                    connectivityManager.bindProcessToNetwork(network)
+                }.getOrDefault(false)
+            }
+            return block()
+        } finally {
+            if (boundChanged) {
+                runCatching {
+                    connectivityManager.bindProcessToNetwork(previous)
+                }
+            }
+        }
     }
 
     /**
@@ -115,12 +187,12 @@ class WifiNetworkResolver(context: Context) {
         )
         val caps = connectivityManager.getNetworkCapabilities(match.first)
         val validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
-        val speedMbps = resolveLinkSpeedMbps(caps)
+        val radio = resolveRadioMetrics(caps)
         return LocalWifiSnapshot(
             hasWifi = true,
             ipv4 = match.second,
             isValidated = validated,
-            linkSpeedMbps = speedMbps
+            linkSpeedMbps = radio.linkSpeedMbps
         )
     }
 
@@ -133,7 +205,7 @@ class WifiNetworkResolver(context: Context) {
     }
 
     /**
-     * 复用认证/检测期间的时间窗口采样实时上下行网速（若窗口不足 250ms 才短补），同时并行测外网延迟（ms）。
+     * 复用认证/检测期间的时间窗口采样实时上下行网速（若窗口不足 250ms 才短补），同时测算外网延迟。
      */
     suspend fun finishTrafficAndLatency(
         network: Network,
@@ -161,8 +233,10 @@ class WifiNetworkResolver(context: Context) {
             if (tx2 >= startSample.txBytes) txBps = ((tx2 - startSample.txBytes) * 1000L) / dtMs
         }
 
+        val downRate = formatCompactRate(rxBps)
+        val upRate = formatCompactRate(txBps)
         val pillText = if (linkSpeedMbps > 0) "${linkSpeedMbps}M" else "在线"
-        val speedText = "↓${formatCompactRate(rxBps)} ↑${formatCompactRate(txBps)}"
+        val speedText = "↓$downRate ↑$upRate"
         val latencyText = if (rttMs > 0) "${rttMs}ms" else "--"
 
         val summaryText = buildString {
@@ -174,17 +248,20 @@ class WifiNetworkResolver(context: Context) {
         return TrafficAndLatencySnapshot(
             pillText = pillText,
             speedText = speedText,
+            downRateText = downRate,
+            upRateText = upRate,
+            latencyMs = rttMs,
             latencyText = latencyText,
             summaryText = summaryText
         )
     }
 
     private fun measureTcpLatencyMs(network: Network): Int {
-        for (host in listOf("223.5.5.5", "119.29.29.29")) {
+        for (host in listOf("223.5.5.5", "119.29.29.29", "180.76.76.76")) {
             val start = System.currentTimeMillis()
             try {
                 network.socketFactory.createSocket().use { socket ->
-                    socket.connect(InetSocketAddress(host, 443), 700)
+                    socket.connect(InetSocketAddress(host, 443), 750)
                 }
                 return (System.currentTimeMillis() - start).toInt().coerceAtLeast(1)
             } catch (_: Exception) {
@@ -221,18 +298,36 @@ class WifiNetworkResolver(context: Context) {
 
     @Suppress("DEPRECATION")
     private fun findWifiFromAllNetworks(): Pair<Network, String>? {
+        data class WifiCandidate(
+            val network: Network,
+            val ip: String,
+            val hasInternetCap: Boolean,
+            val isActive: Boolean,
+            val isCampusRange: Boolean
+        )
+
+        val active = connectivityManager.activeNetwork
         val candidates = connectivityManager.allNetworks.mapNotNull { network ->
             val caps = connectivityManager.getNetworkCapabilities(network) ?: return@mapNotNull null
             if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return@mapNotNull null
             if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return@mapNotNull null
             val ip = extractIpv4(network) ?: return@mapNotNull null
-            network to ip
+            WifiCandidate(
+                network = network,
+                ip = ip,
+                hasInternetCap = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+                isActive = network == active,
+                isCampusRange = !ip.startsWith("192.168.")
+            )
         }
         if (candidates.isEmpty()) return null
-        val active = connectivityManager.activeNetwork
-        return candidates.firstOrNull { it.first == active }
-            ?: candidates.firstOrNull { !it.second.startsWith("192.168.") }
-            ?: candidates.first()
+
+        val chosen = candidates.sortedWith(
+            compareByDescending<WifiCandidate> { it.isActive }
+                .thenByDescending { it.hasInternetCap }
+                .thenByDescending { it.isCampusRange }
+        ).first()
+        return chosen.network to chosen.ip
     }
 
     private fun findFallbackActiveWifi(): Network? {
@@ -263,7 +358,7 @@ class WifiNetworkResolver(context: Context) {
             .orEmpty()
 
         val validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
-        val linkSpeedMbps = resolveLinkSpeedMbps(caps)
+        val radioMetrics = resolveRadioMetrics(caps)
 
         return WifiNetworkInfo(
             network = network,
@@ -272,30 +367,81 @@ class WifiNetworkResolver(context: Context) {
             dnsServers = dnsServers,
             isVpnActive = isVpnActive(),
             isValidatedBySystem = validated,
-            linkSpeedMbps = linkSpeedMbps
+            linkSpeedMbps = radioMetrics.linkSpeedMbps,
+            radioMetrics = radioMetrics
         )
     }
 
     @Suppress("DEPRECATION")
-    private fun resolveLinkSpeedMbps(caps: NetworkCapabilities?): Int {
+    private fun resolveRadioMetrics(caps: NetworkCapabilities?): WifiRadioMetrics {
+        var wifiInfo: WifiInfo? = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val wifiInfo = caps?.transportInfo as? WifiInfo
-            if (wifiInfo != null && wifiInfo.linkSpeed > 0) {
-                return wifiInfo.linkSpeed
+            wifiInfo = caps?.transportInfo as? WifiInfo
+        }
+        if (wifiInfo == null || wifiInfo.linkSpeed <= 0) {
+            try {
+                val wm = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                val legacy = wm?.connectionInfo
+                if (legacy != null && (wifiInfo == null || legacy.linkSpeed > 0)) {
+                    wifiInfo = legacy
+                }
+            } catch (_: Exception) {
             }
         }
-        try {
-            val wm = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            val speed = wm?.connectionInfo?.linkSpeed ?: -1
-            if (speed > 0) return speed
-        } catch (_: Exception) {
-        }
+
         val downstreamKbps = caps?.linkDownstreamBandwidthKbps ?: 0
-        return if (downstreamKbps > 0) (downstreamKbps / 1000).coerceAtLeast(1) else -1
+        val speedMbps = when {
+            wifiInfo != null && wifiInfo.linkSpeed > 0 -> wifiInfo.linkSpeed
+            downstreamKbps > 0 -> (downstreamKbps / 1000).coerceAtLeast(1)
+            else -> -1
+        }
+
+        val rssi = wifiInfo?.rssi?.takeIf { it in -126..-1 } ?: -127
+        val signalLabel = when {
+            rssi >= -58 -> "极佳"
+            rssi >= -68 -> "良好"
+            rssi >= -78 -> "一般"
+            rssi > -126 -> "较弱"
+            else -> "--"
+        }
+
+        val freq = wifiInfo?.frequency?.takeIf { it > 0 } ?: -1
+        val band = when {
+            freq in 2400..2499 -> "2.4G"
+            freq in 4900..5899 -> "5G"
+            freq >= 5900 -> "6G"
+            else -> ""
+        }
+
+        val standard = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wifiInfo != null) {
+            when (wifiInfo.wifiStandard) {
+                ScanResult.WIFI_STANDARD_11BE -> "Wi-Fi 7"
+                ScanResult.WIFI_STANDARD_11AX -> "Wi-Fi 6"
+                ScanResult.WIFI_STANDARD_11AC -> "Wi-Fi 5"
+                ScanResult.WIFI_STANDARD_11N -> "Wi-Fi 4"
+                ScanResult.WIFI_STANDARD_LEGACY -> "Wi-Fi"
+                else -> ""
+            }
+        } else {
+            ""
+        }
+
+        return WifiRadioMetrics(
+            linkSpeedMbps = speedMbps,
+            rssiDbm = rssi,
+            signalQualityLabel = signalLabel,
+            frequencyMhz = freq,
+            bandLabel = band,
+            standardLabel = standard
+        )
     }
 
     private fun extractIpv4(network: Network): String? {
         val linkProps = connectivityManager.getLinkProperties(network) ?: return null
+        return extractIpv4FromLinkProps(linkProps)
+    }
+
+    private fun extractIpv4FromLinkProps(linkProps: LinkProperties): String? {
         return linkProps.linkAddresses
             .mapNotNull { it.address as? Inet4Address }
             .mapNotNull { it.hostAddress }
@@ -308,6 +454,7 @@ class WifiNetworkResolver(context: Context) {
 
     fun reportConnectivityRestored(network: Network) {
         try {
+            connectivityManager.reportNetworkConnectivity(network, false)
             connectivityManager.reportNetworkConnectivity(network, true)
         } catch (_: Exception) {
         }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Network
 import android.net.Uri
 import com.campus.autologin.data.AppConfig
+import com.campus.autologin.data.AuthStrategyMode
 import com.campus.autologin.data.LogStore
 import com.campus.autologin.data.SecureCredentialStore
 import com.campus.autologin.data.WidgetBadgeStyle
@@ -86,7 +87,8 @@ data class NetworkStatus(
     val pillText: String,
     val speedText: String,
     val latencyText: String,
-    val summaryText: String
+    val summaryText: String,
+    val radioText: String = ""
 )
 
 /**
@@ -152,7 +154,8 @@ class CampusLoginEngine(context: Context) {
                     pillText = traffic.pillText,
                     speedText = traffic.speedText,
                     latencyText = traffic.latencyText,
-                    summaryText = traffic.summaryText
+                    summaryText = traffic.summaryText,
+                    radioText = "${wifi.radioMetrics.bandAndStandardText} · ${wifi.radioMetrics.signalSummaryText}"
                 )
             } else {
                 NetworkStatus(
@@ -167,7 +170,8 @@ class CampusLoginEngine(context: Context) {
                     pillText = "点此联网",
                     speedText = wifiResolver.formatMaskedIp(wifi.ipv4),
                     latencyText = "未放行",
-                    summaryText = "--"
+                    summaryText = "--",
+                    radioText = "${wifi.radioMetrics.bandAndStandardText} · ${wifi.radioMetrics.signalSummaryText}"
                 )
             }
         }
@@ -320,34 +324,62 @@ class CampusLoginEngine(context: Context) {
         )
         var finalLatency = -1
 
-        val attempts = maxAttempts.coerceIn(1, 5)
-        for (attempt in 1..attempts) {
-            val latestConfig = if (attempt == 1) config else credentialStore.loadConfig().copy(
-                username = config.username,
-                password = config.password,
-                allowedPortalRegex = config.allowedPortalRegex
-            )
-            val attemptOutcome = executeSingleAttempt(
-                wifi = wifi,
-                config = latestConfig,
-                allowedRegex = allowedRegex,
-                sourceTag = sourceTag,
-                attempt = attempt,
-                totalAttempts = attempts
-            )
-            lastResult = attemptOutcome.first
-            finalLatency = attemptOutcome.second
+        // 方法队列：AUTO 时优先上次成功方法，再依次切换其余方法；固定模式仅用指定方法
+        val methods: List<AuthStrategyMode> = if (config.strategyMode == AuthStrategyMode.AUTO) {
+            val preferred = credentialStore.loadPreferredMethod()
+            listOf(preferred) + AuthStrategyMode.orderedConcreteMethods.filter { it != preferred }
+        } else {
+            listOf(config.strategyMode)
+        }
+        val rounds = if (methods.size > 1) 2 else maxAttempts.coerceIn(1, 5)
+        val startMs = System.currentTimeMillis()
+        var total = 0
 
-            val shouldRetry = lastResult is LoginResult.PortalNotReady ||
-                lastResult is LoginResult.PortalNotReadyBadDhcp ||
-                lastResult is LoginResult.Error
+        outer@ for (round in 1..rounds) {
+            for (method in methods) {
+                total++
+                val latestConfig = if (total == 1) config else credentialStore.loadConfig().copy(
+                    username = config.username,
+                    password = config.password,
+                    allowedPortalRegex = config.allowedPortalRegex,
+                    strategyMode = config.strategyMode
+                )
+                val currentWifi = wifiResolver.refreshIpv4(wifi.network)?.let { ip ->
+                    if (ip != wifi.ipv4) wifi.copy(ipv4 = ip) else wifi
+                } ?: wifi
+                logStore.append("[$sourceTag] 尝试方法${method.stepIndex}「${method.shortTitle}」(第${round}轮)...")
+                val attemptOutcome = executeSingleAttempt(
+                    wifi = currentWifi,
+                    config = latestConfig,
+                    allowedRegex = allowedRegex,
+                    sourceTag = sourceTag,
+                    attempt = total,
+                    totalAttempts = rounds * methods.size,
+                    method = method
+                )
+                lastResult = attemptOutcome.first
+                finalLatency = attemptOutcome.second
 
-            if (!shouldRetry || attempt >= attempts) {
-                break
+                if (lastResult is LoginResult.Success) {
+                    credentialStore.recordWinningMethod(method, System.currentTimeMillis() - startMs)
+                    break@outer
+                }
+                // 账号密码错/欠费/安全拦截：换方法无意义，立即停止
+                val fatal = lastResult is LoginResult.UntrustedPortal ||
+                    (lastResult is LoginResult.Failed && isFatalFailure(lastResult.detailMessage))
+                if (fatal) break@outer
+
+                // 失败后先探活：有些网关已放行但回包异常
+                if (testOnlineLatency(currentWifi.network, latestConfig, allowedRegex).also { finalLatency = it } > 0) {
+                    refreshAndroidConnectivity(currentWifi.network)
+                    credentialStore.recordWinningMethod(method, System.currentTimeMillis() - startMs)
+                    logStore.append("[$sourceTag] 【成功】探活确认已放行（方法${method.stepIndex}）。")
+                    lastResult = LoginResult.Success
+                    break@outer
+                }
+                logStore.append("[$sourceTag] 方法${method.stepIndex}未成功：${lastResult.shortStatus}，自动切换下一方法...")
+                delay(if (lastResult is LoginResult.PortalNotReady || lastResult is LoginResult.PortalNotReadyBadDhcp) RETRY_DELAY_MS else 300L)
             }
-
-            logStore.append("[$sourceTag] 第 $attempt/$attempts 次暂未就绪，1.2 秒后自动重试...")
-            delay(RETRY_DELAY_MS)
         }
 
         return lastResult to finalLatency
@@ -359,7 +391,28 @@ class CampusLoginEngine(context: Context) {
         allowedRegex: Regex,
         sourceTag: String,
         attempt: Int,
-        totalAttempts: Int
+        totalAttempts: Int,
+        method: AuthStrategyMode = AuthStrategyMode.FAST_DIRECT
+    ): Pair<LoginResult, Int> {
+        if (method == AuthStrategyMode.BOUND_RECONSTRUCT) {
+            return wifiResolver.withProcessBoundToWifi(wifi.network) {
+                executeSingleAttemptInner(wifi, config, allowedRegex, sourceTag, attempt, totalAttempts, method)
+            }
+        }
+        return executeSingleAttemptInner(wifi, config, allowedRegex, sourceTag, attempt, totalAttempts, method)
+    }
+
+    private fun isFatalFailure(msg: String): Boolean =
+        msg.contains("密码有误") || msg.contains("欠费") || msg.contains("在线数已满") || msg.contains("设备数已满")
+
+    private suspend fun executeSingleAttemptInner(
+        wifi: WifiNetworkInfo,
+        config: AppConfig,
+        allowedRegex: Regex,
+        sourceTag: String,
+        attempt: Int,
+        totalAttempts: Int,
+        method: AuthStrategyMode
     ): Pair<LoginResult, Int> {
         var portalScheme = "http"
         var portalHost = config.defaultPortalHost
@@ -404,6 +457,18 @@ class CampusLoginEngine(context: Context) {
             "http://$portalHost:$portalPort/?wlanacname=$acName&nasip=$nasIp&userip=${wifi.ipv4}&usermac=$macStr&url=http://www.msftconnecttest.com/redirect"
         }
 
+        if (method == AuthStrategyMode.BOUND_RECONSTRUCT && !testTcpPort(wifi.network, portalHost, portalPort, 1200)) {
+            // 备选端口：部分网关同时监听 80/8080
+            listOf(80, 8080, 9090).firstOrNull { it != portalPort && testTcpPort(wifi.network, portalHost, it, 800) }?.let {
+                logStore.append("[$sourceTag] 主端口不通，切换备选端口 $it")
+                portalPort = it
+            }
+        }
+
+        if (method == AuthStrategyMode.SESSION_PREWARM) {
+            prewarmPortalSession(wifi.network, redirectUrl)
+        }
+
         if (!testTcpPort(wifi.network, portalHost, portalPort, timeoutMs = 1500)) {
             return if (wifi.ipv4.startsWith("192.168.")) {
                 if (attempt == totalAttempts) {
@@ -419,7 +484,15 @@ class CampusLoginEngine(context: Context) {
         }
 
         val postUrl = "$portalScheme://$portalHost:$portalPort/web/connect"
-        val postBody = buildString {
+        val isJson = method == AuthStrategyMode.COMPAT_JSON
+        val postBody = if (isJson) {
+            org.json.JSONObject().apply {
+                put("web-auth-user", config.username)
+                put("web-auth-password", config.password)
+                put("remember-credentials", true)
+                put("redirect-url", redirectUrl)
+            }.toString()
+        } else buildString {
             append("web-auth-user=").append(encodeForm(config.username))
             append("&web-auth-password=").append(encodeForm(config.password))
             append("&remember-credentials=true")
@@ -433,7 +506,8 @@ class CampusLoginEngine(context: Context) {
                 urlStr = postUrl,
                 postBody = postBody,
                 cookieHeader = cookieHeader,
-                refererUrl = redirectUrl
+                refererUrl = redirectUrl,
+                method = method
             )
             when {
                 isSuccessResponse(responseText) -> {
@@ -717,13 +791,28 @@ class CampusLoginEngine(context: Context) {
         urlStr: String,
         postBody: String,
         cookieHeader: String,
-        refererUrl: String
+        refererUrl: String,
+        method: AuthStrategyMode = AuthStrategyMode.FAST_DIRECT
     ): String {
         val bytes = postBody.toByteArray(StandardCharsets.UTF_8)
-        val conn = openWifiHttpConnection(network, urlStr, "POST", 4000).apply {
+        val conn = openWifiHttpConnection(network, urlStr, "POST", 5000).apply {
             doOutput = true
             doInput = true
-            setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+            if (method == AuthStrategyMode.COMPAT_JSON) {
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            } else {
+                setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+            }
+            if (method != AuthStrategyMode.FAST_DIRECT) {
+                setRequestProperty("X-Requested-With", "XMLHttpRequest")
+                setRequestProperty("Accept", "application/json, text/javascript, */*; q=0.01")
+                runCatching { Uri.parse(refererUrl) }.getOrNull()?.let { u ->
+                    if (!u.host.isNullOrBlank()) setRequestProperty("Origin", "${u.scheme}://${u.host}${if (u.port > 0) ":" + u.port else ""}")
+                }
+            }
+            if (method == AuthStrategyMode.SESSION_PREWARM) {
+                setRequestProperty("User-Agent", DESKTOP_UA)
+            }
             setRequestProperty("Cookie", cookieHeader)
             setRequestProperty("Referer", refererUrl)
             setFixedLengthStreamingMode(bytes.size)
@@ -749,6 +838,31 @@ class CampusLoginEngine(context: Context) {
         }
     }
 
+    /** 方法二：先 GET 认证页（跟随最多 3 跳），模拟浏览器建立会话 */
+    private fun prewarmPortalSession(network: Network, startUrl: String) {
+        var url = startUrl
+        repeat(3) {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = openWifiHttpConnection(network, url, "GET", 1500)
+                conn.setRequestProperty("User-Agent", DESKTOP_UA)
+                conn.setRequestProperty("Cookie", "redirect-url=$startUrl")
+                val code = conn.responseCode
+                val loc = conn.getHeaderField("Location")
+                if (code in 300..399 && !loc.isNullOrBlank()) {
+                    url = URL(URL(url), loc).toString()
+                } else {
+                    readSnippet(conn, 4096)
+                    return
+                }
+            } catch (_: Exception) {
+                return
+            } finally {
+                conn?.disconnect()
+            }
+        }
+    }
+
     private suspend fun refreshAndroidConnectivity(network: Network) = coroutineScope {
         wifiResolver.reportConnectivityRestored(network)
         CONNECTIVITY_REFRESH_PROBES.map { probeUrl ->
@@ -770,6 +884,8 @@ class CampusLoginEngine(context: Context) {
 
     companion object {
         private val authMutex = Mutex()
+        private const val DESKTOP_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         private const val DEFAULT_MAX_ATTEMPTS = 3
         private const val RETRY_DELAY_MS = 1200L
         private const val FALLBACK_MAC = "00:00:00:00:00:00"

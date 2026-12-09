@@ -27,6 +27,7 @@ import com.campus.autologin.core.CampusLoginEngine
 import com.campus.autologin.core.LoginResult
 import com.campus.autologin.core.NetworkStatus
 import com.campus.autologin.data.AppConfig
+import com.campus.autologin.data.AuthStrategyMode
 import com.campus.autologin.data.LogStore
 import com.campus.autologin.data.SecureCredentialStore
 import com.campus.autologin.data.WidgetBadgeStyle
@@ -64,6 +65,7 @@ class MainActivity : AppCompatActivity() {
         loadSavedConfigToUi()
         setupListeners()
         setupQuickAccessCard()
+        setupStrategyChips()
         refreshSavedAccountChips()
         refreshLogsView()
     }
@@ -228,6 +230,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun setupStrategyChips() {
+        val group = binding.chipGroupStrategy
+        group.removeAllViews()
+        AuthStrategyMode.entries.forEach { mode ->
+            val chip = Chip(this).apply {
+                text = if (mode == AuthStrategyMode.AUTO) "智能自动" else "${mode.stepIndex}·${mode.shortTitle}"
+                isCheckable = true
+                isChecked = currentConfig.strategyMode == mode
+                setOnClickListener {
+                    currentConfig = currentConfig.copy(strategyMode = mode)
+                    credentialStore.setStrategyMode(mode)
+                    showToast(if (mode == AuthStrategyMode.AUTO) "已开启智能换方法" else "固定使用：${mode.shortTitle}")
+                }
+            }
+            group.addView(chip)
+        }
+    }
+
     private fun setupQuickAccessCard() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             binding.btnAddTile.visibility = View.VISIBLE
@@ -312,6 +332,8 @@ class MainActivity : AppCompatActivity() {
             try {
                 val status = loginEngine.inspectNetwork(currentConfig)
                 binding.tvWifiIp.text = formatWifiHeaderLine(status)
+                binding.tvRadioInfo.text = status.radioText
+                binding.tvRadioInfo.visibility = if (status.radioText.isNotBlank()) View.VISIBLE else View.GONE
 
                 when {
                     !status.hasWifi -> {
@@ -582,6 +604,9 @@ class MainActivity : AppCompatActivity() {
             ColorStateList.valueOf(ContextCompat.getColor(this, bgRes))
         binding.tvStatusBadge.setTextColor(ContextCompat.getColor(this, fgRes))
         binding.tvStatusDetail.text = detail
+        binding.ivStatusIcon.setImageResource(
+            if (bgRes == R.color.status_online_bg) R.drawable.ic_widget_wifi_on else R.drawable.ic_widget_wifi_off
+        )
     }
 
     private fun refreshLogsView() {

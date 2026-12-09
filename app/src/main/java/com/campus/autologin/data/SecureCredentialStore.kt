@@ -14,7 +14,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * 使用 Android Keystore (AES-256-GCM) 加密保存校园网账号密码、多账号预设及自动学到的网关参数。
+ * 使用 Android Keystore (AES-256-GCM) 加密保存校园网账号密码、多账号预设、认证策略偏好及自动学到的网关参数。
  */
 class SecureCredentialStore(context: Context) {
 
@@ -48,6 +48,7 @@ class SecureCredentialStore(context: Context) {
             ?.takeIf { it.isNotBlank() }
             ?: AppConfig.DEFAULT_NAS_IP
         val autoLoginOnOpen = prefs.getBoolean(KEY_AUTO_LOGIN_ON_OPEN, true)
+        val strategyMode = AuthStrategyMode.fromId(prefs.getString(KEY_STRATEGY_MODE, null))
 
         return AppConfig(
             username = username,
@@ -58,7 +59,8 @@ class SecureCredentialStore(context: Context) {
             fallbackMac = fallbackMac,
             cachedWlanAcName = wlanAcName,
             cachedNasIp = nasIp,
-            autoLoginOnOpen = autoLoginOnOpen
+            autoLoginOnOpen = autoLoginOnOpen,
+            strategyMode = strategyMode
         )
     }
 
@@ -92,6 +94,7 @@ class SecureCredentialStore(context: Context) {
                 config.cachedNasIp.trim().ifEmpty { AppConfig.DEFAULT_NAS_IP }
             )
             .putBoolean(KEY_AUTO_LOGIN_ON_OPEN, config.autoLoginOnOpen)
+            .putString(KEY_STRATEGY_MODE, config.strategyMode.id)
             .apply()
 
         if (rememberAccount && cleanUser.isNotEmpty() && cleanPass.isNotEmpty()) {
@@ -101,6 +104,24 @@ class SecureCredentialStore(context: Context) {
 
     fun setAutoLoginOnOpen(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_LOGIN_ON_OPEN, enabled).apply()
+    }
+
+    fun setStrategyMode(mode: AuthStrategyMode) {
+        prefs.edit().putString(KEY_STRATEGY_MODE, mode.id).apply()
+    }
+
+    fun recordWinningMethod(method: AuthStrategyMode, costMs: Long) {
+        if (method == AuthStrategyMode.AUTO) return
+        prefs.edit()
+            .putString(KEY_LAST_SUCCESS_METHOD, method.id)
+            .putLong(KEY_LAST_COST_MS, costMs.coerceAtLeast(1L))
+            .apply()
+    }
+
+    fun loadPreferredMethod(): AuthStrategyMode {
+        val saved = prefs.getString(KEY_LAST_SUCCESS_METHOD, null)
+        val parsed = AuthStrategyMode.fromId(saved)
+        return if (parsed == AuthStrategyMode.AUTO) AuthStrategyMode.FAST_DIRECT else parsed
     }
 
     fun loadSavedAccounts(): List<AccountProfile> {
@@ -174,7 +195,6 @@ class SecureCredentialStore(context: Context) {
         val hasPlainPassword = rawPwd.isNotEmpty() && rawPwd != "YOUR_PASSWORD_HERE"
         val finalPwd = if (hasPlainPassword) rawPwd else current.password
 
-        // 校验正则合法性
         Regex(importedRegex)
 
         val updated = current.copy(
@@ -255,6 +275,11 @@ class SecureCredentialStore(context: Context) {
             badgeStyle = badgeStyle,
             speedText = prefs.getString(KEY_LAST_SPEED_TEXT, "点击打开Wi-Fi") ?: "点击打开Wi-Fi",
             latencyText = prefs.getString(KEY_LAST_LATENCY_TEXT, "--") ?: "--",
+            lastSuccessMethodId = prefs.getString(
+                KEY_LAST_SUCCESS_METHOD,
+                AuthStrategyMode.FAST_DIRECT.id
+            ) ?: AuthStrategyMode.FAST_DIRECT.id,
+            lastCostMs = prefs.getLong(KEY_LAST_COST_MS, 0L),
             updatedAtMillis = prefs.getLong(KEY_LAST_STATUS_TIME, 0L)
         )
     }
@@ -325,6 +350,9 @@ class SecureCredentialStore(context: Context) {
         private const val KEY_CACHED_WLAN_AC_NAME = "cached_wlan_ac_name"
         private const val KEY_CACHED_NAS_IP = "cached_nas_ip"
         private const val KEY_AUTO_LOGIN_ON_OPEN = "auto_login_on_open"
+        private const val KEY_STRATEGY_MODE = "strategy_mode"
+        private const val KEY_LAST_SUCCESS_METHOD = "last_success_method"
+        private const val KEY_LAST_COST_MS = "last_cost_ms"
         private const val KEY_LAST_STATUS_LABEL = "last_status_label"
         private const val KEY_LAST_STATUS_OK = "last_status_ok"
         private const val KEY_LAST_PILL_TEXT = "last_pill_text"

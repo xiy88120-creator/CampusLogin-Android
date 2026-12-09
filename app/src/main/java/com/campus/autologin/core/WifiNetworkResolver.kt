@@ -115,7 +115,7 @@ class WifiNetworkResolver(context: Context) {
             ?.gateway
             ?.hostAddress
 
-        val dnsServers = linkProps?.dnsAddresses
+        val dnsServers = linkProps?.dnsServers
             ?.mapNotNull { it.hostAddress }
             ?.distinct()
             .orEmpty()

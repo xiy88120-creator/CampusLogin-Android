@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -32,9 +35,23 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
 
+      - name: Prepare APK filename
+        run: cp app/build/outputs/apk/debug/app-debug.apk CampusLogin-debug.apk
+
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: campus-login-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: CampusLogin-debug.apk
           if-no-files-found: error
+
+      - name: Publish APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: CampusLogin Android (最新构建)
+          body: |
+            由 GitHub Actions 自动构建的轻量校园网快连安装包。
+            点击下方 **CampusLogin-debug.apk** 即可直接下载安装（无需解压）。
+          files: CampusLogin-debug.apk
+          make_latest: true

@@ -280,10 +280,12 @@ class WifiNetworkResolver(context: Context) {
             }
 
             bytesPerSec >= 1024L -> {
-                val kb = bytesPerSec / 1024L
-                "${kb}K/s"
+                val kb = bytesPerSec.toDouble() / 1024.0
+                if (kb < 10.0) String.format(Locale.US, "%.1fK/s", kb)
+                else "${kb.toInt()}K/s"
             }
 
+            bytesPerSec > 0L -> "${bytesPerSec}B/s"
             else -> "0K/s"
         }
     }

@@ -11,8 +11,8 @@ android {
         applicationId = "com.campus.autologin"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "4.3.0"
+        versionCode = 17
+        versionName = "4.3.1"
     }
 
     buildTypes {

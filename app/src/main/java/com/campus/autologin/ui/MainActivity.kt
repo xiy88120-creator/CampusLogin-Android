@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.drawable.Icon
+import android.net.TrafficStats
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -50,6 +51,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -95,6 +97,16 @@ class MainActivity : AppCompatActivity() {
                 runNetworkCheck(silent = true, triggerAutoLoginIfNeeded = false)
             }
             foregroundRefreshHandler.postDelayed(this, FOREGROUND_REFRESH_INTERVAL_MS)
+        }
+    }
+    private var previousTrafficRx = -1L
+    private var previousTrafficTx = -1L
+    private var previousTrafficAt = 0L
+    private var lastLiveSpeedText: String? = null
+    private val liveSpeedRunnable = object : Runnable {
+        override fun run() {
+            sampleLiveSpeed()
+            foregroundRefreshHandler.postDelayed(this, LIVE_SPEED_INTERVAL_MS)
         }
     }
 
@@ -145,10 +157,14 @@ class MainActivity : AppCompatActivity() {
         }
         foregroundRefreshHandler.removeCallbacks(foregroundRefreshRunnable)
         foregroundRefreshHandler.postDelayed(foregroundRefreshRunnable, FOREGROUND_REFRESH_INTERVAL_MS)
+        foregroundRefreshHandler.removeCallbacks(liveSpeedRunnable)
+        resetLiveTrafficSample()
+        foregroundRefreshHandler.post(liveSpeedRunnable)
     }
 
     override fun onPause() {
         foregroundRefreshHandler.removeCallbacks(foregroundRefreshRunnable)
+        foregroundRefreshHandler.removeCallbacks(liveSpeedRunnable)
         super.onPause()
     }
 
@@ -800,8 +816,11 @@ class MainActivity : AppCompatActivity() {
                 if (online) R.color.status_online_fg else R.color.text_secondary
             )
         )
-        val downSpeed = speed.substringBefore(' ').trim()
-        val upSpeed = speed.substringAfter(' ', "").trim()
+        if (!online) lastLiveSpeedText = null
+        val effectiveSpeed = if (online) lastLiveSpeedText ?: speed else speed
+        val normalizedSpeed = effectiveSpeed.replace('\n', ' ')
+        val downSpeed = normalizedSpeed.substringBefore(' ').trim()
+        val upSpeed = normalizedSpeed.substringAfter(' ', "").trim()
         binding.tvMetricSpeed.text = if (upSpeed.isBlank()) downSpeed else "$downSpeed\n$upSpeed"
     }
 
@@ -820,6 +839,57 @@ class MainActivity : AppCompatActivity() {
                 showToast("无法打开系统 Wi-Fi 设置，请手动下拉开关 Wi-Fi")
             }
         }
+    }
+
+    private fun resetLiveTrafficSample() {
+        val counters = readDeviceTrafficCounters()
+        previousTrafficRx = counters?.first ?: -1L
+        previousTrafficTx = counters?.second ?: -1L
+        previousTrafficAt = System.currentTimeMillis()
+    }
+
+    private fun sampleLiveSpeed() {
+        val counters = readDeviceTrafficCounters() ?: return
+        val now = System.currentTimeMillis()
+        val elapsedMs = now - previousTrafficAt
+        if (previousTrafficRx >= 0L && previousTrafficTx >= 0L && elapsedMs >= 500L) {
+            val downBps = if (counters.first >= previousTrafficRx) {
+                (counters.first - previousTrafficRx) * 1000L / elapsedMs
+            } else 0L
+            val upBps = if (counters.second >= previousTrafficTx) {
+                (counters.second - previousTrafficTx) * 1000L / elapsedMs
+            } else 0L
+            if (currentPage == Page.HOME && primaryAction == PrimaryAction.CHECK_NETWORK) {
+                val liveText = "↓${loginEngine.formatCompactRate(downBps)}\n↑${loginEngine.formatCompactRate(upBps)}"
+                lastLiveSpeedText = liveText
+                binding.tvMetricSpeed.text = liveText
+            }
+        }
+        previousTrafficRx = counters.first
+        previousTrafficTx = counters.second
+        previousTrafficAt = now
+    }
+
+    private fun readDeviceTrafficCounters(): Pair<Long, Long>? {
+        val rx = TrafficStats.getTotalRxBytes()
+        val tx = TrafficStats.getTotalTxBytes()
+        if (rx >= 0L && tx >= 0L) return rx to tx
+        return runCatching {
+            var totalRx = 0L
+            var totalTx = 0L
+            var found = false
+            File("/proc/net/dev").forEachLine { line ->
+                val parts = line.split(':', limit = 2)
+                if (parts.size != 2 || parts[0].trim() == "lo") return@forEachLine
+                val values = parts[1].trim().split(Regex("\\s+"))
+                if (values.size >= 9) {
+                    totalRx += values[0].toLongOrNull() ?: 0L
+                    totalTx += values[8].toLongOrNull() ?: 0L
+                    found = true
+                }
+            }
+            if (found) totalRx to totalTx else null
+        }.getOrNull()
     }
 
     private fun formatWifiHeaderLine(status: NetworkStatus): String {
@@ -1104,6 +1174,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val FOREGROUND_REFRESH_INTERVAL_MS = 5_000L
+        private const val LIVE_SPEED_INTERVAL_MS = 1_000L
         private const val REQUEST_LOCATION_FOR_SSID = 72
     }
 }

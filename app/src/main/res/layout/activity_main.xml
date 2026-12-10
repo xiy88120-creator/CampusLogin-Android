@@ -102,7 +102,8 @@
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
                             android:background="@drawable/bg_metric_tile"
-                            android:gravity="center_horizontal"
+                            android:gravity="center"
+                            android:minHeight="84dp"
                             android:orientation="vertical"
                             android:paddingHorizontal="8dp"
                             android:paddingVertical="10dp">
@@ -116,14 +117,19 @@
 
                             <TextView
                                 android:id="@+id/tvMetricRate"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
+                                android:layout_width="match_parent"
+                                android:layout_height="36dp"
                                 android:layout_marginTop="3dp"
+                                android:gravity="center"
                                 android:maxLines="2"
                                 android:text="--"
                                 android:textColor="@color/text_primary"
                                 android:textSize="15sp"
-                                android:textStyle="bold" />
+                                android:textStyle="bold"
+                                app:autoSizeMaxTextSize="15sp"
+                                app:autoSizeMinTextSize="10sp"
+                                app:autoSizeStepGranularity="1sp"
+                                app:autoSizeTextType="uniform" />
                         </LinearLayout>
 
                         <Space
@@ -135,7 +141,8 @@
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
                             android:background="@drawable/bg_metric_tile"
-                            android:gravity="center_horizontal"
+                            android:gravity="center"
+                            android:minHeight="84dp"
                             android:orientation="vertical"
                             android:paddingHorizontal="8dp"
                             android:paddingVertical="10dp">
@@ -149,14 +156,19 @@
 
                             <TextView
                                 android:id="@+id/tvMetricLatency"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
+                                android:layout_width="match_parent"
+                                android:layout_height="36dp"
                                 android:layout_marginTop="3dp"
+                                android:gravity="center"
                                 android:maxLines="2"
                                 android:text="--"
                                 android:textColor="@color/status_online_fg"
                                 android:textSize="15sp"
-                                android:textStyle="bold" />
+                                android:textStyle="bold"
+                                app:autoSizeMaxTextSize="15sp"
+                                app:autoSizeMinTextSize="10sp"
+                                app:autoSizeStepGranularity="1sp"
+                                app:autoSizeTextType="uniform" />
                         </LinearLayout>
 
                         <Space
@@ -168,7 +180,8 @@
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
                             android:background="@drawable/bg_metric_tile"
-                            android:gravity="center_horizontal"
+                            android:gravity="center"
+                            android:minHeight="84dp"
                             android:orientation="vertical"
                             android:paddingHorizontal="8dp"
                             android:paddingVertical="10dp">
@@ -183,16 +196,16 @@
                             <TextView
                                 android:id="@+id/tvMetricSpeed"
                                 android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
+                                android:layout_height="36dp"
                                 android:layout_marginTop="3dp"
                                 android:gravity="center"
                                 android:lineSpacingExtra="1dp"
                                 android:maxLines="2"
                                 android:text="--"
                                 android:textColor="@color/text_primary"
-                                android:textSize="13sp"
+                                android:textSize="15sp"
                                 android:textStyle="bold"
-                                app:autoSizeMaxTextSize="13sp"
+                                app:autoSizeMaxTextSize="15sp"
                                 app:autoSizeMinTextSize="10sp"
                                 app:autoSizeStepGranularity="1sp"
                                 app:autoSizeTextType="uniform" />

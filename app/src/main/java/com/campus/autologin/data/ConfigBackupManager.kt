@@ -111,6 +111,10 @@ object ConfigBackupManager {
         .put("autoGuardEnabled", config.autoGuardEnabled)
         .put("strategyMode", config.strategyMode.id)
         .put("trustedSsids", JSONArray(config.trustedSsids.toList()))
+        .put("widgetGlassEnabled", config.widgetGlassEnabled)
+        .put("quietHoursEnabled", config.quietHoursEnabled)
+        .put("quietStartMinutes", config.quietStartMinutes)
+        .put("quietEndMinutes", config.quietEndMinutes)
         .put("accounts", JSONArray().apply {
             accounts.forEach { account ->
                 put(JSONObject().put("username", account.username).put("password", account.password))
@@ -161,7 +165,13 @@ object ConfigBackupManager {
             autoLoginOnOpen = json.optBoolean("autoLoginOnOpen", true),
             autoGuardEnabled = json.optBoolean("autoGuardEnabled", true),
             strategyMode = AuthStrategyMode.fromId(json.optString("strategyMode")),
-            trustedSsids = trusted
+            trustedSsids = trusted,
+            widgetGlassEnabled = json.optBoolean("widgetGlassEnabled", false),
+            quietHoursEnabled = json.optBoolean("quietHoursEnabled", false),
+            quietStartMinutes = json.optInt("quietStartMinutes", 23 * 60)
+                .takeIf { it in 0 until 24 * 60 } ?: (23 * 60),
+            quietEndMinutes = json.optInt("quietEndMinutes", 7 * 60)
+                .takeIf { it in 0 until 24 * 60 } ?: (7 * 60)
         )
     }
 

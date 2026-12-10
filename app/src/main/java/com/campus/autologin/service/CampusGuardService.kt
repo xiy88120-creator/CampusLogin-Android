@@ -27,6 +27,7 @@ import com.campus.autologin.R
 import com.campus.autologin.core.CampusLoginEngine
 import com.campus.autologin.core.LoginResult
 import com.campus.autologin.core.WifiNetworkResolver
+import com.campus.autologin.data.AppConfig
 import com.campus.autologin.data.AuthStrategyMode
 import com.campus.autologin.data.SecureCredentialStore
 import com.campus.autologin.data.WidgetBadgeStyle
@@ -316,6 +317,20 @@ class CampusGuardService : Service() {
                 return@launch
             }
 
+            if (isInQuietHours(config)) {
+                updateForegroundNotification("断网免打扰中 · ${formatMinutes(config.quietEndMinutes)} 前暂停自动认证")
+                store.updateLastResult(
+                    statusLabel = "免打扰中",
+                    isConnected = false,
+                    pillText = "已暂停",
+                    badgeStyle = WidgetBadgeStyle.NEUTRAL,
+                    speedText = "自动认证已暂停",
+                    latencyText = "--"
+                )
+                CampusWidgetProvider.refreshAllWidgets(applicationContext)
+                return@launch
+            }
+
             triggerAutoAuthLocked(snap.ipv4, forceBypassCooldown, tag)
         }
     }
@@ -342,6 +357,10 @@ class CampusGuardService : Service() {
         autoAuthJob = scope.launch {
             val config = store.loadConfig()
             if (!config.autoGuardEnabled || !config.hasCredentials) return@launch
+            if (isInQuietHours(config)) {
+                updateForegroundNotification("断网免打扰中 · ${formatMinutes(config.quietEndMinutes)} 前暂停自动认证")
+                return@launch
+            }
 
             val latestBeforeStart = resolver.inspectLocalWifiSnapshot()
             val attemptIp = latestBeforeStart.ipv4 ?: ipv4
@@ -780,6 +799,11 @@ class CampusGuardService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun isInQuietHours(config: AppConfig): Boolean = config.isQuietHoursNow()
+
+    private fun formatMinutes(minutes: Int): String =
+        String.format(java.util.Locale.CHINA, "%02d:%02d", minutes / 60, minutes % 60)
 
     companion object {
         private const val CHANNEL_ID = "campus_guard_silent_v1"

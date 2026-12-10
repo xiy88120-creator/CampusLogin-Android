@@ -1,6 +1,7 @@
 package com.campus.autologin.ui
 
 import android.app.StatusBarManager
+import android.app.TimePickerDialog
 import android.appwidget.AppWidgetManager
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -70,7 +71,7 @@ import java.util.Locale
  */
 class MainActivity : AppCompatActivity() {
 
-    private enum class Page { HOME, ACCOUNT, TOOLS, ADVANCED }
+    private enum class Page { HOME, ACCOUNT, TOOLS, ADVANCED, QUIET_HOURS }
     private enum class PrimaryAction { AUTHENTICATE, CHECK_NETWORK, OPEN_WIFI, EDIT_ACCOUNT }
 
     private lateinit var binding: ActivityMainBinding
@@ -102,6 +103,8 @@ class MainActivity : AppCompatActivity() {
     private var silentCheckJob: Job? = null
     private var autoLoginConsumedThisSession = false
     private var currentPage = Page.HOME
+    private var pendingQuietStart = 23 * 60
+    private var pendingQuietEnd = 7 * 60
     private var detectedSsid: String = ""
     private var currentSsidStatus = CurrentSsidStatus.UNAVAILABLE
     private var hasSsidPermission = false
@@ -165,7 +168,11 @@ class MainActivity : AppCompatActivity() {
             cachedNasIp = latest.cachedNasIp,
             defaultPortalHost = latest.defaultPortalHost,
             defaultPortalPort = latest.defaultPortalPort,
-            trustedSsids = latest.trustedSsids
+            trustedSsids = latest.trustedSsids,
+            widgetGlassEnabled = latest.widgetGlassEnabled,
+            quietHoursEnabled = latest.quietHoursEnabled,
+            quietStartMinutes = latest.quietStartMinutes,
+            quietEndMinutes = latest.quietEndMinutes
         )
         refreshGuardCardUi()
         refreshSavedAccountChips()
@@ -173,11 +180,15 @@ class MainActivity : AppCompatActivity() {
         refreshLogsView()
         refreshQualityStats()
         refreshBatteryOptButton()
+        refreshWidgetStyleUi()
+        refreshQuietEntry()
+        if (currentPage == Page.QUIET_HOURS) refreshQuietHoursUi()
         if (currentPage == Page.ADVANCED) refreshCurrentSsid()
         if (!isBusy) {
             val allowAutoLogin = !autoLoginConsumedThisSession &&
                 currentConfig.autoLoginOnOpen &&
-                currentConfig.hasCredentials
+                currentConfig.hasCredentials &&
+                !currentConfig.isQuietHoursNow()
             runNetworkCheck(silent = true, triggerAutoLoginIfNeeded = allowAutoLogin)
         }
         foregroundRefreshHandler.removeCallbacks(foregroundRefreshRunnable)
@@ -225,7 +236,9 @@ class MainActivity : AppCompatActivity() {
         binding.btnBackAccount.setOnClickListener { showPage(Page.HOME) }
         binding.btnBackTools.setOnClickListener { showPage(Page.HOME) }
         binding.btnBackAdvanced.setOnClickListener { showPage(Page.ACCOUNT) }
+        binding.btnBackQuietHours.setOnClickListener { showPage(Page.TOOLS) }
         binding.btnAdvanced.setOnClickListener { showPage(Page.ADVANCED) }
+        binding.btnQuietHours.setOnClickListener { showPage(Page.QUIET_HOURS) }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -237,6 +250,7 @@ class MainActivity : AppCompatActivity() {
 
                     Page.ACCOUNT, Page.TOOLS -> showPage(Page.HOME)
                     Page.ADVANCED -> showPage(Page.ACCOUNT)
+                    Page.QUIET_HOURS -> showPage(Page.TOOLS)
                 }
             }
         })
@@ -248,6 +262,7 @@ class MainActivity : AppCompatActivity() {
         binding.pageAccount.visibility = if (page == Page.ACCOUNT) View.VISIBLE else View.GONE
         binding.pageTools.visibility = if (page == Page.TOOLS) View.VISIBLE else View.GONE
         binding.pageAdvanced.visibility = if (page == Page.ADVANCED) View.VISIBLE else View.GONE
+        binding.pageQuietHours.visibility = if (page == Page.QUIET_HOURS) View.VISIBLE else View.GONE
         if (page == Page.HOME && primaryAction == PrimaryAction.EDIT_ACCOUNT && currentConfig.hasCredentials) {
             setPrimaryAction(PrimaryAction.AUTHENTICATE)
         }
@@ -256,13 +271,17 @@ class MainActivity : AppCompatActivity() {
             Page.ACCOUNT -> binding.pageAccount
             Page.TOOLS -> binding.pageTools
             Page.ADVANCED -> binding.pageAdvanced
+            Page.QUIET_HOURS -> binding.pageQuietHours
         }
         target.scrollTo(0, 0)
         if (page == Page.ACCOUNT) refreshAccountSubtitle()
         if (page == Page.TOOLS) {
             refreshQualityStats()
             refreshLogsView()
+            refreshWidgetStyleUi()
+            refreshQuietEntry()
         }
+        if (page == Page.QUIET_HOURS) refreshQuietHoursUi()
         if (page == Page.ADVANCED) {
             fillAdvancedFields()
             refreshCurrentSsid()
@@ -375,6 +394,65 @@ class MainActivity : AppCompatActivity() {
         binding.btnTrustCurrentSsid.isEnabled = !trusted
     }
 
+    // ==================== 小组件外观与断网免打扰 ====================
+
+    private fun refreshWidgetStyleUi() {
+        binding.widgetStyleGroup.check(
+            if (currentConfig.widgetGlassEnabled) R.id.btnWidgetStyleGlass else R.id.btnWidgetStyleClassic
+        )
+    }
+
+    private fun refreshQuietEntry() {
+        binding.btnQuietHours.text = if (currentConfig.quietHoursEnabled) {
+            "断网免打扰时段 · ${formatMinutes(currentConfig.quietStartMinutes)}–${formatMinutes(currentConfig.quietEndMinutes)}"
+        } else {
+            getString(R.string.quiet_entry)
+        }
+    }
+
+    private fun refreshQuietHoursUi() {
+        pendingQuietStart = currentConfig.quietStartMinutes
+        pendingQuietEnd = currentConfig.quietEndMinutes
+        binding.switchQuietHours.isChecked = currentConfig.quietHoursEnabled
+        binding.btnQuietStart.text = "开始 ${formatMinutes(pendingQuietStart)}"
+        binding.btnQuietEnd.text = "结束 ${formatMinutes(pendingQuietEnd)}"
+        updateQuietSummary()
+    }
+
+    private fun updateQuietSummary() {
+        val range = "${formatMinutes(pendingQuietStart)} 至 ${formatMinutes(pendingQuietEnd)}"
+        val crossDay = if (pendingQuietStart > pendingQuietEnd) "（跨天）" else ""
+        binding.tvQuietSummary.text = if (binding.switchQuietHours.isChecked) {
+            "已选择启用：$range$crossDay\n保存后，时段内仅暂停断网自动认证。"
+        } else {
+            "当前未启用：$range$crossDay\n自动认证保持原设置。"
+        }
+    }
+
+    private fun showQuietTimePicker(isStart: Boolean) {
+        val initial = if (isStart) pendingQuietStart else pendingQuietEnd
+        TimePickerDialog(
+            this,
+            { _, hour, minute ->
+                val value = hour * 60 + minute
+                if (isStart) {
+                    pendingQuietStart = value
+                    binding.btnQuietStart.text = "开始 ${formatMinutes(value)}"
+                } else {
+                    pendingQuietEnd = value
+                    binding.btnQuietEnd.text = "结束 ${formatMinutes(value)}"
+                }
+                updateQuietSummary()
+            },
+            initial / 60,
+            initial % 60,
+            true
+        ).show()
+    }
+
+    private fun formatMinutes(minutes: Int): String =
+        String.format(Locale.CHINA, "%02d:%02d", minutes / 60, minutes % 60)
+
     // ==================== 连接方法列表 ====================
 
     private fun strategyTitle(mode: AuthStrategyMode): String = when (mode) {
@@ -433,6 +511,44 @@ class MainActivity : AppCompatActivity() {
     // ==================== 事件绑定 ====================
 
     private fun setupListeners() {
+        binding.widgetStyleGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            val glassEnabled = checkedId == R.id.btnWidgetStyleGlass
+            if (glassEnabled == currentConfig.widgetGlassEnabled) return@addOnButtonCheckedListener
+            currentConfig = currentConfig.copy(widgetGlassEnabled = glassEnabled)
+            credentialStore.setWidgetGlassEnabled(glassEnabled)
+            CampusWidgetProvider.refreshAllWidgets(this)
+            showToast(if (glassEnabled) "已切换为透明毛玻璃小组件" else "已恢复经典卡片小组件")
+        }
+
+        binding.btnQuietStart.setOnClickListener { showQuietTimePicker(isStart = true) }
+        binding.btnQuietEnd.setOnClickListener { showQuietTimePicker(isStart = false) }
+        binding.switchQuietHours.setOnCheckedChangeListener { _, _ -> updateQuietSummary() }
+        binding.btnSaveQuietHours.setOnClickListener {
+            if (binding.switchQuietHours.isChecked && pendingQuietStart == pendingQuietEnd) {
+                showToast("开始与结束时间不能相同")
+                return@setOnClickListener
+            }
+            val enabled = binding.switchQuietHours.isChecked
+            credentialStore.setQuietHours(enabled, pendingQuietStart, pendingQuietEnd)
+            currentConfig = currentConfig.copy(
+                quietHoursEnabled = enabled,
+                quietStartMinutes = pendingQuietStart,
+                quietEndMinutes = pendingQuietEnd
+            )
+            refreshQuietEntry()
+            updateQuietSummary()
+            logStore.append(
+                if (enabled) {
+                    "[服务] 断网免打扰已启用：${formatMinutes(pendingQuietStart)}–${formatMinutes(pendingQuietEnd)}。"
+                } else {
+                    "[服务] 断网免打扰已关闭。"
+                }
+            )
+            CampusGuardService.resetCooldownAndCheck(this)
+            showToast("断网免打扰设置已保存")
+        }
+
         binding.btnLogin.setOnClickListener {
             if (isBusy) return@setOnClickListener
             when (primaryAction) {

@@ -60,10 +60,29 @@ data class AppConfig(
     val autoLoginOnOpen: Boolean = true,
     val autoGuardEnabled: Boolean = true,
     val strategyMode: AuthStrategyMode = AuthStrategyMode.AUTO,
-    val trustedSsids: Set<String> = emptySet()
+    val trustedSsids: Set<String> = emptySet(),
+    val widgetGlassEnabled: Boolean = false,
+    val quietHoursEnabled: Boolean = false,
+    val quietStartMinutes: Int = 23 * 60,
+    val quietEndMinutes: Int = 7 * 60
 ) {
     val hasCredentials: Boolean
         get() = username.isNotBlank() && password.isNotBlank()
+
+    fun isQuietHoursAt(minuteOfDay: Int): Boolean {
+        if (!quietHoursEnabled || quietStartMinutes == quietEndMinutes) return false
+        val now = minuteOfDay.mod(24 * 60)
+        return if (quietStartMinutes < quietEndMinutes) {
+            now >= quietStartMinutes && now < quietEndMinutes
+        } else {
+            now >= quietStartMinutes || now < quietEndMinutes
+        }
+    }
+
+    fun isQuietHoursNow(): Boolean {
+        val now = java.util.Calendar.getInstance()
+        return isQuietHoursAt(now.get(java.util.Calendar.HOUR_OF_DAY) * 60 + now.get(java.util.Calendar.MINUTE))
+    }
 
     companion object {
         const val DEFAULT_PORTAL_HOST = "219.148.210.33"

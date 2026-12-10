@@ -105,4 +105,18 @@
     <string name="strategy_prewarm_desc">预热 Cookie 后以浏览器身份提交</string>
     <string name="strategy_bound_desc">锁定进程路由，双卡穿透自动换端口</string>
     <string name="strategy_compat_desc">适配新版网关 JSON 接口格式</string>
+
+    <string name="widget_style_title">小组件外观</string>
+    <string name="widget_style_classic">经典卡片</string>
+    <string name="widget_style_glass">透明毛玻璃</string>
+    <string name="widget_style_desc">透明样式保留原两行信息，背景无色半透明，网络图标改为中性半透明。实际透明度由系统桌面显示。</string>
+    <string name="quiet_entry">断网免打扰时段</string>
+    <string name="quiet_entry_desc">在指定时段仅暂停断网自动认证，手动认证与在线状态检测不受影响。</string>
+    <string name="quiet_title">断网免打扰时段</string>
+    <string name="quiet_switch">启用免打扰时段</string>
+    <string name="quiet_switch_desc">时间段内检测到断网时不自动发起认证；跨天时段（如 23:00 至 07:00）同样支持。</string>
+    <string name="quiet_start_default">开始 23:00</string>
+    <string name="quiet_end_default">结束 07:00</string>
+    <string name="quiet_summary_off">当前未启用，自动认证保持原设置。</string>
+    <string name="quiet_manual_hint">免打扰只限制自动任务。你仍可随时点击首页、一键认证、桌面小组件或通知栏磁贴手动联网。</string>
 </resources>

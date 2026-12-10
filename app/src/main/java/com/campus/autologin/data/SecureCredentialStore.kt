@@ -54,6 +54,12 @@ class SecureCredentialStore(context: Context) {
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .toSet()
+        val widgetGlassEnabled = prefs.getBoolean(KEY_WIDGET_GLASS_ENABLED, false)
+        val quietHoursEnabled = prefs.getBoolean(KEY_QUIET_HOURS_ENABLED, false)
+        val quietStartMinutes = prefs.getInt(KEY_QUIET_START_MINUTES, 23 * 60)
+            .takeIf { it in 0 until 24 * 60 } ?: (23 * 60)
+        val quietEndMinutes = prefs.getInt(KEY_QUIET_END_MINUTES, 7 * 60)
+            .takeIf { it in 0 until 24 * 60 } ?: (7 * 60)
 
         return AppConfig(
             username = username,
@@ -67,7 +73,11 @@ class SecureCredentialStore(context: Context) {
             autoLoginOnOpen = autoLoginOnOpen,
             autoGuardEnabled = autoGuardEnabled,
             strategyMode = strategyMode,
-            trustedSsids = trustedSsids
+            trustedSsids = trustedSsids,
+            widgetGlassEnabled = widgetGlassEnabled,
+            quietHoursEnabled = quietHoursEnabled,
+            quietStartMinutes = quietStartMinutes,
+            quietEndMinutes = quietEndMinutes
         )
     }
 
@@ -104,6 +114,10 @@ class SecureCredentialStore(context: Context) {
             .putBoolean(KEY_AUTO_GUARD_ENABLED, config.autoGuardEnabled)
             .putString(KEY_STRATEGY_MODE, config.strategyMode.id)
             .putStringSet(KEY_TRUSTED_SSIDS, config.trustedSsids.map { it.trim() }.filter { it.isNotEmpty() }.toSet())
+            .putBoolean(KEY_WIDGET_GLASS_ENABLED, config.widgetGlassEnabled)
+            .putBoolean(KEY_QUIET_HOURS_ENABLED, config.quietHoursEnabled)
+            .putInt(KEY_QUIET_START_MINUTES, config.quietStartMinutes.coerceIn(0, 23 * 60 + 59))
+            .putInt(KEY_QUIET_END_MINUTES, config.quietEndMinutes.coerceIn(0, 23 * 60 + 59))
             .apply()
 
         if (rememberAccount && cleanUser.isNotEmpty() && cleanPass.isNotEmpty()) {
@@ -121,6 +135,20 @@ class SecureCredentialStore(context: Context) {
 
     fun setStrategyMode(mode: AuthStrategyMode) {
         prefs.edit().putString(KEY_STRATEGY_MODE, mode.id).apply()
+    }
+
+    fun setWidgetGlassEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_WIDGET_GLASS_ENABLED, enabled).apply()
+    }
+
+    fun isWidgetGlassEnabled(): Boolean = prefs.getBoolean(KEY_WIDGET_GLASS_ENABLED, false)
+
+    fun setQuietHours(enabled: Boolean, startMinutes: Int, endMinutes: Int) {
+        prefs.edit()
+            .putBoolean(KEY_QUIET_HOURS_ENABLED, enabled)
+            .putInt(KEY_QUIET_START_MINUTES, startMinutes.coerceIn(0, 23 * 60 + 59))
+            .putInt(KEY_QUIET_END_MINUTES, endMinutes.coerceIn(0, 23 * 60 + 59))
+            .apply()
     }
 
     fun recordWinningMethod(method: AuthStrategyMode, costMs: Long) {
@@ -392,6 +420,10 @@ class SecureCredentialStore(context: Context) {
         private const val KEY_AUTO_GUARD_ENABLED = "auto_guard_enabled"
         private const val KEY_STRATEGY_MODE = "strategy_mode"
         private const val KEY_TRUSTED_SSIDS = "trusted_ssids"
+        private const val KEY_WIDGET_GLASS_ENABLED = "widget_glass_enabled"
+        private const val KEY_QUIET_HOURS_ENABLED = "quiet_hours_enabled"
+        private const val KEY_QUIET_START_MINUTES = "quiet_start_minutes"
+        private const val KEY_QUIET_END_MINUTES = "quiet_end_minutes"
         private const val KEY_LAST_SUCCESS_METHOD = "last_success_method"
         private const val KEY_LAST_COST_MS = "last_cost_ms"
         private const val KEY_LAST_STATUS_LABEL = "last_status_label"

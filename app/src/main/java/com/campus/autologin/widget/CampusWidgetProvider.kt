@@ -6,6 +6,8 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
 import android.widget.RemoteViews
 import android.widget.Toast
 import androidx.core.content.ContextCompat
@@ -153,6 +155,12 @@ class CampusWidgetProvider : AppWidgetProvider() {
                     setTextColor(R.id.tvWidgetLatency, secondaryColor)
                     setOnClickPendingIntent(R.id.widgetRoot, pendingIntent)
                 }
+                applyWidgetAppearance(
+                    context = appCtx,
+                    views = views,
+                    glassEnabled = SecureCredentialStore(appCtx).isWidgetGlassEnabled(),
+                    connected = false
+                )
                 manager.updateAppWidget(id, views)
             }
         }
@@ -213,6 +221,41 @@ class CampusWidgetProvider : AppWidgetProvider() {
             }
         }
 
+        /** 保留原有两行信息结构，仅替换承载卡片和网络图标，不改动经典样式资源。 */
+        private fun applyWidgetAppearance(
+            context: Context,
+            views: RemoteViews,
+            glassEnabled: Boolean,
+            connected: Boolean
+        ) {
+            views.setInt(
+                R.id.widgetCard,
+                "setBackgroundResource",
+                if (glassEnabled) R.drawable.bg_widget_card_glass else R.drawable.bg_widget_card
+            )
+            if (!glassEnabled) {
+                views.setInt(R.id.ivWidgetIcon, "setImageAlpha", 255)
+                return
+            }
+
+            val nightMode = context.resources.configuration.uiMode and
+                Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+            views.setImageViewResource(
+                R.id.ivWidgetIcon,
+                if (nightMode) R.drawable.ic_widget_wifi_glass_dark else R.drawable.ic_widget_wifi_glass_light
+            )
+            views.setInt(R.id.ivWidgetIcon, "setImageAlpha", if (connected) 210 else 140)
+
+            val primary = if (nightMode) Color.WHITE else Color.rgb(28, 28, 30)
+            val secondary = if (nightMode) {
+                Color.argb(190, 255, 255, 255)
+            } else {
+                Color.argb(190, 28, 28, 30)
+            }
+            views.setTextColor(R.id.tvWidgetStatus, primary)
+            views.setTextColor(R.id.tvWidgetSpeed, secondary)
+        }
+
         private fun buildTapPendingIntent(context: Context, appWidgetId: Int): PendingIntent {
             val tapIntent = Intent(context, CampusWidgetProvider::class.java).apply {
                 action = ACTION_WIDGET_TAP
@@ -269,6 +312,7 @@ class CampusWidgetProvider : AppWidgetProvider() {
                 setOnClickPendingIntent(R.id.widgetRoot, pendingIntent)
             }
 
+            applyWidgetAppearance(context, views, store.isWidgetGlassEnabled(), last.isConnected)
             appWidgetManager.updateAppWidget(appWidgetId, views)
         }
     }

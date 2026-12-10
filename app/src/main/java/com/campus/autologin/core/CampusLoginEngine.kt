@@ -99,6 +99,11 @@ data class NetworkStatus(
     val radioText: String = ""
 )
 
+private data class LoginRequestKey(
+    val config: AppConfig,
+    val maxAttempts: Int
+)
+
 /**
  * 校园网 / ChinaNet Portal 网页认证核心引擎 v2.3：
  * - 并发 TCP 443 探测 + 并发门禁跳转抓包 + 并发 204 刷新，整体提速约 3 倍
@@ -259,7 +264,22 @@ class CampusLoginEngine(context: Context) {
         maxAttempts: Int = DEFAULT_MAX_ATTEMPTS,
         autoMode: Boolean = false
     ): LoginResult = withContext(Dispatchers.IO) {
-        authMutex.withLock {
+        val requestKey = LoginRequestKey(config, maxAttempts)
+        val (sharedResult, isOwner) = loginRequestMutex.withLock {
+            activeLogins[requestKey]?.takeIf { !it.isCompleted }?.let { it to false } ?: run {
+                val deferred = CompletableDeferred<LoginResult>()
+                activeLogins[requestKey] = deferred
+                deferred to true
+            }
+        }
+
+        if (!isOwner) {
+            logStore.append("[$sourceTag] 相同认证正在执行，本次请求已合并，不再重复发包。")
+            return@withContext sharedResult.await()
+        }
+
+        try {
+            val result = authMutex.withLock {
             val startSample = wifiResolver.beginTrafficSample()
             val (result, measuredLatencyMs) = performLoginLocked(config, sourceTag, maxAttempts, autoMode)
             val costMs = System.currentTimeMillis() - startSample.timestampMs
@@ -310,6 +330,18 @@ class CampusLoginEngine(context: Context) {
             }
             CampusWidgetProvider.refreshAllWidgets(appContext)
             result
+            }
+            sharedResult.complete(result)
+            result
+        } catch (error: Throwable) {
+            sharedResult.completeExceptionally(error)
+            throw error
+        } finally {
+            loginRequestMutex.withLock {
+                if (activeLogins[requestKey] === sharedResult) {
+                    activeLogins.remove(requestKey)
+                }
+            }
         }
     }
 
@@ -357,6 +389,21 @@ class CampusLoginEngine(context: Context) {
                 return LoginResult.UntrustedWifi("") to -1
             }
             logStore.append("[安全][$sourceTag] 后台无法读取 SSID，已通过白名单网关 $redirectHost 验真放行。")
+        }
+
+        // 自动模式下，未捕获门禁且默认网关不可达通常表示 DHCP/路由仍在收敛。
+        // 此时直接等待下一次网络事件，避免四种策略对同一未就绪网关连续发包。
+        if (autoMode && prefetchedRedirect == null &&
+            !testTcpPort(wifi.network, config.defaultPortalHost, config.defaultPortalPort, 900)
+        ) {
+            val latestIp = wifiResolver.refreshIpv4(wifi.network) ?: wifi.ipv4
+            val result = if (latestIp.startsWith("192.168.")) {
+                LoginResult.PortalNotReadyBadDhcp(latestIp)
+            } else {
+                LoginResult.PortalNotReady(config.defaultPortalHost, config.defaultPortalPort)
+            }
+            logStore.append("[$sourceTag] ${result.shortStatus}，等待网络收敛；本轮不切换策略、不重复认证。")
+            return result to -1
         }
 
         var lastResult: LoginResult = LoginResult.PortalNotReady(
@@ -1118,6 +1165,8 @@ class CampusLoginEngine(context: Context) {
 
     companion object {
         private val authMutex = Mutex()
+        private val loginRequestMutex = Mutex()
+        private val activeLogins = mutableMapOf<LoginRequestKey, CompletableDeferred<LoginResult>>()
         private val probeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private const val DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"

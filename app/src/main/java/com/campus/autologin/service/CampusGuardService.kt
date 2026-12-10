@@ -60,6 +60,7 @@ class CampusGuardService : Service() {
     private var isForegroundActive = false
     private var screenTickerJob: Job? = null
     private var autoAuthJob: Job? = null
+    private var directLoginJob: Job? = null
     private var delayedHealJob: Job? = null
 
     @Volatile
@@ -239,7 +240,8 @@ class CampusGuardService : Service() {
         showToast: Boolean,
         captivePortal: CaptivePortal?
     ) {
-        scope.launch {
+        if (directLoginJob?.isActive == true) return
+        directLoginJob = scope.launch {
             val config = store.loadConfig()
             if (!config.hasCredentials) {
                 CampusWidgetProvider.syncFromLocalSnapshot(applicationContext)
@@ -341,8 +343,10 @@ class CampusGuardService : Service() {
             val config = store.loadConfig()
             if (!config.autoGuardEnabled || !config.hasCredentials) return@launch
 
+            val latestBeforeStart = resolver.inspectLocalWifiSnapshot()
+            val attemptIp = latestBeforeStart.ipv4 ?: ipv4
             pendingWifiRecheck = false
-            lastAutoAttemptIp = ipv4
+            lastAutoAttemptIp = attemptIp
             lastAutoAttemptTimeMs = System.currentTimeMillis()
 
             CampusWidgetProvider.showConnectingState(
@@ -391,7 +395,7 @@ class CampusGuardService : Service() {
                 is LoginResult.PortalNotReady,
                 is LoginResult.PortalNotReadyBadDhcp -> {
                     updateForegroundNotification("等待校园网网关就绪 (${result.shortStatus})")
-                    scheduleDelayedLeaseHealCheck(ipv4)
+                    scheduleDelayedLeaseHealCheck(attemptIp)
                 }
 
                 else -> {
@@ -399,46 +403,55 @@ class CampusGuardService : Service() {
                 }
             }
 
-            // 若认证期间 DHCP 已经下发了新 IP（如从 192.168.1.2 变为 100.83.x.x），立即无缝接力认证！
+            // 成功或已在线后清掉认证期间堆积的网络事件，交由 1.8 秒后台复核兜底，避免立刻再跑一轮。
+            if (result is LoginResult.Success || result is LoginResult.AlreadyOnline) {
+                pendingWifiRecheck = false
+                return@launch
+            }
+
+            // 认证期间 DHCP 若已切换到新 IP，在当前任务结束后再开启新任务，避免递归调用被自身 active 状态吞掉。
             val latestSnap = resolver.inspectLocalWifiSnapshot()
             val ipSwitched = latestSnap.hasWifi &&
                 !latestSnap.isValidated &&
                 !latestSnap.ipv4.isNullOrBlank() &&
-                latestSnap.ipv4 != ipv4
+                latestSnap.ipv4 != attemptIp
             if ((pendingWifiRecheck || ipSwitched) && latestSnap.hasWifi && !latestSnap.isValidated) {
                 pendingWifiRecheck = false
-                delay(150L)
-                triggerAutoAuthLocked(
-                    ipv4 = latestSnap.ipv4,
-                    forceBypassCooldown = true,
-                    tag = "租约就绪接力"
-                )
+                scope.launch {
+                    delay(250L)
+                    triggerAutoAuthLocked(
+                        ipv4 = latestSnap.ipv4,
+                        forceBypassCooldown = true,
+                        tag = "租约就绪接力"
+                    )
+                }
             }
         }
     }
 
     /**
-     * 针对光猫冷启动临时租约（192.168.*）或刚连上 Wi-Fi 路由尚未收敛的情况：
-     * 自动在 2.5 秒和 6 秒后各静默复查一次（共 2 次即止，非校园网路由器绝不死循环耗电）。
+     * 针对临时租约或刚连上 Wi-Fi 路由尚未收敛的情况做有界复查：
+     * - 临时 192.168.* 租约只在 IP 真正变化时接力，不在同一地址上反复认证。
+     * - 非临时 IP 在 3 秒后补一次网关就绪检查，随后交由网络事件驱动。
      */
     private fun scheduleDelayedLeaseHealCheck(previousIp: String?) {
         delayedHealJob?.cancel()
         delayedHealJob = scope.launch {
-            for (waitMs in listOf(2_500L, 4_000L)) {
+            val wasTemporaryLease = previousIp?.startsWith("192.168.") == true
+            for (waitMs in listOf(1_500L, 3_000L, 5_000L)) {
                 delay(waitMs)
                 val cfg = store.loadConfig()
                 if (!cfg.autoGuardEnabled || !cfg.hasCredentials) return@launch
                 val snap = resolver.inspectLocalWifiSnapshot()
                 if (!snap.hasWifi || snap.isValidated) return@launch
-                if (autoAuthJob?.isActive == true) return@launch
+                if (autoAuthJob?.isActive == true || directLoginJob?.isActive == true) return@launch
 
-                // 若 IP 已切换为新地址，或首次复查网关可能已收敛，自动再试一次
-                val ipChanged = snap.ipv4 != previousIp
-                if (ipChanged || waitMs == 2_500L) {
+                val ipChanged = !snap.ipv4.isNullOrBlank() && snap.ipv4 != previousIp
+                if (ipChanged || (!wasTemporaryLease && waitMs == 3_000L)) {
                     triggerAutoAuthLocked(
                         ipv4 = snap.ipv4,
                         forceBypassCooldown = true,
-                        tag = if (ipChanged) "新租约自愈" else "延迟复查"
+                        tag = if (ipChanged) "新租约自愈" else "网关就绪复查"
                     )
                     return@launch
                 }
@@ -498,7 +511,7 @@ class CampusGuardService : Service() {
         prevTs: Long,
         measureLatency: Boolean
     ) {
-        if (autoAuthJob?.isActive == true) return
+        if (autoAuthJob?.isActive == true || directLoginJob?.isActive == true) return
         val wifi = resolver.findActiveWifi(timeoutMs = 120L)
         if (wifi == null) {
             val prev = store.loadLastResult()

@@ -6,8 +6,6 @@ import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
-import com.campus.autologin.core.CampusLoginEngine
-import com.campus.autologin.core.WifiNetworkResolver
 import com.campus.autologin.data.SecureCredentialStore
 import com.campus.autologin.widget.CampusWidgetProvider
 import kotlinx.coroutines.CoroutineScope
@@ -36,15 +34,8 @@ class WifiAutoJobService : JobService() {
                 CampusWidgetProvider.refreshAllWidgets(appCtx)
 
                 if (cfg.autoGuardEnabled) {
+                    // ACTION_ENSURE_GUARD 会让守护服务统一检查并认证；这里不再绕过服务单独直连。
                     CampusGuardService.syncGuardState(appCtx)
-                    val snap = WifiNetworkResolver(appCtx).inspectLocalWifiSnapshot()
-                    if (snap.hasWifi && !snap.isValidated && cfg.hasCredentials) {
-                        CampusLoginEngine(appCtx).login(
-                            config = cfg,
-                            sourceTag = "系统唤醒",
-                            autoMode = true
-                        )
-                    }
                 }
             } catch (_: Exception) {
             } finally {

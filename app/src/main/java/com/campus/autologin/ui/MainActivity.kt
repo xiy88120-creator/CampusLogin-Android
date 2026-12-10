@@ -125,7 +125,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupNavigation() {
-        binding.btnHeaderTools.setOnClickListener { showPage(Page.TOOLS) }
         binding.navAccount.setOnClickListener { showPage(Page.ACCOUNT) }
         binding.navTools.setOnClickListener { showPage(Page.TOOLS) }
         binding.btnBackAccount.setOnClickListener { showPage(Page.HOME) }
@@ -607,7 +606,7 @@ class MainActivity : AppCompatActivity() {
                 if (online) R.color.status_online_fg else R.color.text_secondary
             )
         )
-        binding.tvMetricSpeed.text = speed
+        binding.tvMetricSpeed.text = speed.substringBefore(' ')
     }
 
     private fun openWifiPanel() {

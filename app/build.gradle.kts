@@ -1,4 +1,4 @@
-﻿plugins {
+plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
 }
@@ -11,8 +11,8 @@ android {
         applicationId = "com.campus.autologin"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "4.2.0"
+        versionCode = 13
+        versionName = "4.2.1"
     }
 
     buildTypes {

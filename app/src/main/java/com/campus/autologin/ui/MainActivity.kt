@@ -34,6 +34,7 @@ import com.campus.autologin.R
 import com.campus.autologin.core.CampusLoginEngine
 import com.campus.autologin.core.LoginResult
 import com.campus.autologin.core.NetworkStatus
+import com.campus.autologin.core.WifiNetworkResolver
 import com.campus.autologin.data.AppConfig
 import com.campus.autologin.data.AuthStrategyMode
 import com.campus.autologin.data.ConfigBackupManager
@@ -71,6 +72,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var credentialStore: SecureCredentialStore
     private val statsStore: ConnectionStatsStore by lazy { ConnectionStatsStore(applicationContext) }
+    private val trafficResolver: WifiNetworkResolver by lazy { WifiNetworkResolver(applicationContext) }
     private lateinit var logStore: LogStore
     private lateinit var loginEngine: CampusLoginEngine
 
@@ -860,7 +862,7 @@ class MainActivity : AppCompatActivity() {
                 (counters.second - previousTrafficTx) * 1000L / elapsedMs
             } else 0L
             if (currentPage == Page.HOME && primaryAction == PrimaryAction.CHECK_NETWORK) {
-                val liveText = "↓${loginEngine.formatCompactRate(downBps)}\n↑${loginEngine.formatCompactRate(upBps)}"
+                val liveText = "↓${trafficResolver.formatCompactRate(downBps)}\n↑${trafficResolver.formatCompactRate(upBps)}"
                 lastLiveSpeedText = liveText
                 binding.tvMetricSpeed.text = liveText
             }

@@ -57,16 +57,11 @@ jobs:
           path: CampusLogin-debug.apk
           if-no-files-found: error
 
-      - name: Remove previous rolling release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release delete latest --yes --cleanup-tag || true
-
       - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: latest
-          name: CampusLogin Android v4.2.2 (最新构建)
+          tag_name: v4.2.2
+          name: CampusLogin Android v4.2.2
           body: |
             由 GitHub Actions 自动构建的校园网无感快连安装包（免解压直装，可直接覆盖安装）。
             - **状态化操作按钮**：已连通时主按钮显示「重新认证联网」，待认证时显示「一键认证联网」；实时网速自动缩放字号，单行完整显示

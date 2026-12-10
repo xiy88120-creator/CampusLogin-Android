@@ -57,6 +57,11 @@ jobs:
           path: CampusLogin-debug.apk
           if-no-files-found: error
 
+      - name: Remove previous rolling release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release delete latest --yes --cleanup-tag || true
+
       - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:

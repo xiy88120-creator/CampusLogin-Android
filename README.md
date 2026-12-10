@@ -1,4 +1,4 @@
-# 校园网快连 v4.3.2（Android）
+# 校园网快连 v4.3.3（Android）
 
 由 Windows 端 `CampusLogin` 移植并针对 Android 持续增强的原生应用，使用 Kotlin + Material 3，包名为 `com.campus.autologin`。
 
@@ -8,7 +8,7 @@
 - **状态化主按钮**：根据当前状态显示认证、检测网络、打开 Wi-Fi 面板或完善账号，避免同屏重复操作。
 - **清晰实时指标**：三格统一尺寸，上下行网速分两行完整显示；网速每秒独立采样，首页完整网络检测每 15 秒一次。
 - **可选在校守护**：开启后通过前台服务监听校园网连接状态并自动认证；离校时可一键关闭守护服务。
-- **受信 Wi-Fi 名单**：高级页可查看当前 SSID 并一键加入名单；名单非空时只自动认证受信网络，手动认证不受限制。
+- **受信 Wi-Fi 名单**：高级页可查看当前 SSID 并一键加入名单；名单非空时只自动认证受信网络，手动认证不受限制。名称读取不依赖 IPv4，并提供多来源读取、系统定位状态检测和手动填写兜底。
 - **多账号与策略学习**：本机加密保存多个账号，按 SSID 记录策略成功率和耗时，用于优化后续自动认证。
 - **全账号加密备份**：备份密码至少 6 位并需二次确认；导出全部已保存账号、策略及网关配置，写入后重新读取并试解密校验；兼容恢复旧版单账号备份。
 - **本地质量统计**：显示今日及累计认证次数、成功率、平均成功耗时、常用策略和已学习 Wi-Fi 数量。
@@ -41,7 +41,7 @@
 
 ## 下载与安装
 
-- [下载 CampusLogin v4.3.2 APK](https://github.com/xiy88120-creator/campus-login-android/releases/download/v4.3.2/CampusLogin-debug.apk)
+- [下载 CampusLogin v4.3.3 APK](https://github.com/xiy88120-creator/campus-login-android/releases/download/v4.3.3/CampusLogin-debug.apk)
 - 也可前往本仓库 **Releases** 页面下载对应版本的 `CampusLogin-debug.apk`。
 - 当前发布的是 Debug 测试包；同签名版本可覆盖安装并保留账号与设置。若系统提示签名不一致，请先备份配置，再卸载旧版后安装。
 

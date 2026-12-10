@@ -33,6 +33,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import com.campus.autologin.R
 import com.campus.autologin.core.CampusLoginEngine
+import com.campus.autologin.core.CurrentSsidStatus
 import com.campus.autologin.core.LoginResult
 import com.campus.autologin.core.NetworkStatus
 import com.campus.autologin.core.WifiNetworkResolver
@@ -94,6 +95,8 @@ class MainActivity : AppCompatActivity() {
     private var autoLoginConsumedThisSession = false
     private var currentPage = Page.HOME
     private var detectedSsid: String = ""
+    private var currentSsidStatus = CurrentSsidStatus.UNAVAILABLE
+    private var hasSsidPermission = false
     private var primaryAction = PrimaryAction.AUTHENTICATE
     private val foregroundRefreshHandler = Handler(Looper.getMainLooper())
     private val foregroundRefreshRunnable = object : Runnable {
@@ -329,19 +332,30 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshCurrentSsid() {
-        val hasPermission = ContextCompat.checkSelfPermission(
+        hasSsidPermission = ContextCompat.checkSelfPermission(
             this,
             android.Manifest.permission.ACCESS_FINE_LOCATION
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        detectedSsid = if (hasPermission) trafficResolver.currentSsid() else ""
+        val result = if (hasSsidPermission) trafficResolver.readCurrentSsid() else null
+        detectedSsid = result?.ssid.orEmpty()
+        currentSsidStatus = result?.status ?: CurrentSsidStatus.UNAVAILABLE
         val trusted = detectedSsid.isNotBlank() && detectedSsid in currentConfig.trustedSsids
         binding.tvCurrentSsid.text = when {
-            !hasPermission -> "当前 Wi-Fi：需要定位权限"
-            detectedSsid.isBlank() -> getString(R.string.current_wifi_unknown)
-            trusted -> "当前 Wi-Fi：$detectedSsid（已受信）"
-            else -> "当前 Wi-Fi：$detectedSsid"
+            !hasSsidPermission -> "当前 Wi-Fi：需要定位权限"
+            detectedSsid.isNotBlank() && trusted -> "当前 Wi-Fi：$detectedSsid（已受信）"
+            detectedSsid.isNotBlank() -> "当前 Wi-Fi：$detectedSsid"
+            currentSsidStatus == CurrentSsidStatus.LOCATION_DISABLED -> "当前 Wi-Fi：系统定位未开启"
+            currentSsidStatus == CurrentSsidStatus.NO_WIFI -> "当前 Wi-Fi：未连接"
+            else -> "当前 Wi-Fi：系统未返回名称，可手动输入"
         }
-        binding.btnTrustCurrentSsid.text = if (trusted) "已受信" else getString(R.string.btn_trust_current)
+        binding.btnTrustCurrentSsid.text = when {
+            trusted -> "已受信"
+            !hasSsidPermission -> "允许定位"
+            currentSsidStatus == CurrentSsidStatus.LOCATION_DISABLED -> "打开定位"
+            currentSsidStatus == CurrentSsidStatus.NO_WIFI -> "打开 Wi-Fi"
+            detectedSsid.isBlank() -> "重新读取"
+            else -> getString(R.string.btn_trust_current)
+        }
         binding.btnTrustCurrentSsid.isEnabled = !trusted
     }
 
@@ -497,11 +511,26 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnTrustCurrentSsid.setOnClickListener {
             if (detectedSsid.isBlank()) {
-                requestPermissions(
-                    arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION),
-                    REQUEST_LOCATION_FOR_SSID
-                )
-                showToast("请允许定位权限并开启系统定位后重试")
+                when {
+                    !hasSsidPermission -> requestPermissions(
+                        arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION),
+                        REQUEST_LOCATION_FOR_SSID
+                    )
+
+                    currentSsidStatus == CurrentSsidStatus.LOCATION_DISABLED -> {
+                        startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                        showToast("请开启系统定位，返回后会自动重新读取")
+                    }
+
+                    currentSsidStatus == CurrentSsidStatus.NO_WIFI -> openWifiPanel()
+
+                    else -> {
+                        refreshCurrentSsid()
+                        if (detectedSsid.isBlank()) {
+                            showToast("系统仍未返回名称，请在上方手动输入 Wi-Fi 名称")
+                        }
+                    }
+                }
                 return@setOnClickListener
             }
             val trusted = currentConfig.trustedSsids.toMutableSet().apply { add(detectedSsid) }

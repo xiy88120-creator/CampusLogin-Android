@@ -10,7 +10,9 @@ import android.net.TrafficStats
 import android.net.wifi.ScanResult
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
+import android.location.LocationManager
 import android.os.Build
+import android.provider.Settings
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -29,6 +31,18 @@ data class TrafficSampleStart(
     val rxBytes: Long,
     val txBytes: Long,
     val timestampMs: Long
+)
+
+enum class CurrentSsidStatus {
+    AVAILABLE,
+    NO_WIFI,
+    LOCATION_DISABLED,
+    UNAVAILABLE
+}
+
+data class CurrentSsidResult(
+    val ssid: String = "",
+    val status: CurrentSsidStatus
 )
 
 data class TrafficAndLatencySnapshot(
@@ -176,9 +190,53 @@ class WifiNetworkResolver(context: Context) {
         }
     }
 
-    fun currentSsid(): String {
-        val match = findWifiFromAllNetworks() ?: return ""
-        return resolveSsid(connectivityManager.getNetworkCapabilities(match.first))
+    fun readCurrentSsid(): CurrentSsidResult {
+        val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val legacyInfo = runCatching { wifiManager?.connectionInfo }.getOrNull()
+        val networks = buildList {
+            connectivityManager.activeNetwork?.let { add(it) }
+            connectivityManager.allNetworks.forEach { network ->
+                if (!contains(network)) add(network)
+            }
+        }
+        val wifiCapabilities = networks.mapNotNull { network ->
+            connectivityManager.getNetworkCapabilities(network)
+        }.filter { caps ->
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        }
+
+        // 不依赖 IPv4： captive portal、DHCP 未完成时也应尽量读取当前名称。
+        val ssid = wifiCapabilities.asSequence()
+            .map { caps -> resolveSsid(caps, legacyInfo) }
+            .firstOrNull { it.isNotBlank() }
+            .orEmpty()
+            .ifBlank { resolveSsid(null, legacyInfo) }
+        if (ssid.isNotBlank()) {
+            return CurrentSsidResult(ssid, CurrentSsidStatus.AVAILABLE)
+        }
+        if (!isSystemLocationEnabled()) {
+            return CurrentSsidResult(status = CurrentSsidStatus.LOCATION_DISABLED)
+        }
+        val hasConnectedWifi = wifiCapabilities.isNotEmpty() || (legacyInfo?.networkId ?: -1) != -1
+        if (wifiManager?.isWifiEnabled == false || !hasConnectedWifi) {
+            return CurrentSsidResult(status = CurrentSsidStatus.NO_WIFI)
+        }
+        return CurrentSsidResult(status = CurrentSsidStatus.UNAVAILABLE)
+    }
+
+    private fun isSystemLocationEnabled(): Boolean {
+        val manager = appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            manager?.isLocationEnabled == true
+        } else {
+            runCatching {
+                Settings.Secure.getInt(
+                    appContext.contentResolver,
+                    Settings.Secure.LOCATION_MODE,
+                    Settings.Secure.LOCATION_MODE_OFF
+                ) != Settings.Secure.LOCATION_MODE_OFF
+            }.getOrDefault(false)
+        }
     }
 
     /**
@@ -383,17 +441,40 @@ class WifiNetworkResolver(context: Context) {
     }
 
     @Suppress("DEPRECATION")
-    private fun resolveSsid(caps: NetworkCapabilities?): String {
+    private fun resolveSsid(caps: NetworkCapabilities?, cachedLegacyInfo: WifiInfo? = null): String {
         val transportInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             caps?.transportInfo as? WifiInfo
         } else null
-        val legacyInfo = runCatching {
+        val legacyInfo = cachedLegacyInfo ?: runCatching {
             (appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)?.connectionInfo
         }.getOrNull()
-        val raw = transportInfo?.ssid?.takeIf { it.isNotBlank() }
-            ?: legacyInfo?.ssid?.takeIf { it.isNotBlank() }
-            ?: return ""
-        return raw.removeSurrounding("\"").takeUnless { it.equals("<unknown ssid>", ignoreCase = true) }.orEmpty()
+        val direct = cleanSsid(transportInfo?.ssid).ifBlank { cleanSsid(legacyInfo?.ssid) }
+        if (direct.isNotBlank()) return direct
+        return resolveSsidFromScan(legacyInfo)
+    }
+
+    private fun cleanSsid(raw: String?): String {
+        val cleaned = raw?.trim()?.removeSurrounding("\"")?.trim().orEmpty()
+        return cleaned.takeUnless {
+            it.isEmpty() || it.equals("<unknown ssid>", ignoreCase = true)
+        }.orEmpty()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolveSsidFromScan(legacyInfo: WifiInfo?): String {
+        val bssid = legacyInfo?.bssid?.takeIf {
+            it.isNotBlank() && it != "00:00:00:00:00:00" && it != "02:00:00:00:00:00"
+        } ?: return ""
+        val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val match = runCatching {
+            wifiManager?.scanResults?.firstOrNull { result -> result.BSSID.equals(bssid, ignoreCase = true) }
+        }.getOrNull() ?: return ""
+        val raw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            match.wifiSsid?.toString()
+        } else {
+            match.SSID
+        }
+        return cleanSsid(raw)
     }
 
     @Suppress("DEPRECATION")

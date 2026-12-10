@@ -42,23 +42,69 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
-      - name: Build Debug APK
+      - name: Check Release Signing Secrets
+        id: signing
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$RELEASE_STORE_PASSWORD" ] && [ -n "$RELEASE_KEY_ALIAS" ] && [ -n "$RELEASE_KEY_PASSWORD" ]; then
+            KEYSTORE_PATH="${RUNNER_TEMP}/campus-release.jks"
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_PATH"
+            test -s "$KEYSTORE_PATH"
+            keytool -list -keystore "$KEYSTORE_PATH" -storepass "$RELEASE_STORE_PASSWORD" -alias "$RELEASE_KEY_ALIAS" > /dev/null
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=$KEYSTORE_PATH" >> "$GITHUB_OUTPUT"
+            echo "Release signing configured and verified."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets not fully configured; falling back to Debug APK."
+          fi
+
+      - name: Build Signed Release APK
+        if: steps.signing.outputs.signed == 'true'
+        env:
+          RELEASE_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Build Debug APK (Fallback)
+        if: steps.signing.outputs.signed != 'true'
         run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/campus-release.jks"
 
       - name: Prepare APK filename and read app version
         id: app_version
         run: |
-          ls -lh app/build/outputs/apk/debug/
-          cp app/build/outputs/apk/debug/app-debug.apk CampusLogin-debug.apk
           VERSION=$(sed -n 's/^[[:space:]]*versionName = "\(.*\)"/\1/p' app/build.gradle.kts | head -n 1)
           test -n "$VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            ls -lh app/build/outputs/apk/release/
+            cp app/build/outputs/apk/release/app-release.apk CampusLogin-release.apk
+            echo "apk_file=CampusLogin-release.apk" >> "$GITHUB_OUTPUT"
+            echo "artifact_name=campus-login-release-apk" >> "$GITHUB_OUTPUT"
+            echo "build_label=正式签名 Release 包（已启用 R8 混淆与资源压缩）" >> "$GITHUB_OUTPUT"
+          else
+            ls -lh app/build/outputs/apk/debug/
+            cp app/build/outputs/apk/debug/app-debug.apk CampusLogin-debug.apk
+            echo "apk_file=CampusLogin-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "artifact_name=campus-login-debug-apk" >> "$GITHUB_OUTPUT"
+            echo "build_label=Debug 测试包（配置 4 个 Release 签名 Secrets 后将自动切换为正式 Release 包）" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: campus-login-debug-apk
-          path: CampusLogin-debug.apk
+          name: ${{ steps.app_version.outputs.artifact_name }}
+          path: ${{ steps.app_version.outputs.apk_file }}
           if-no-files-found: error
 
       - name: Publish APK to GitHub Releases
@@ -67,26 +113,15 @@ jobs:
           tag_name: v${{ steps.app_version.outputs.version }}
           name: CampusLogin Android v${{ steps.app_version.outputs.version }}
           body: |
-            由 GitHub Actions 自动构建的校园网无感快连安装包（免解压直装，可直接覆盖安装）。
+            由 GitHub Actions 自动构建的校园网无感快连安装包（当前构建类型：**${{ steps.app_version.outputs.build_label }}**）。
+            - **v4.3.5 正式 Release 签名支持**：新增 Gradle 正式签名配置、完善 R8 / ProGuard 规则，GitHub Actions 支持通过 Secrets 自动构建正式签名 Release APK（未配置 Secrets 时自动回退 Debug 包）
+            - **v4.3.4 全面代码隐患修复**：后台锁屏无法读取 SSID 时自动回退官方白名单校验、修复受信外网频繁重试告警、Keystore 密钥失效自愈、备份写入改为后台线程并截断覆写、避免静默检测阻塞按钮点击
             - **v4.3.3 Wi-Fi 名称读取修复**：不再依赖 IPv4，遍历可用 Wi-Fi 网络并增加 BSSID 扫描缓存兜底；区分权限、系统定位、未连接和系统未返回名称
-            - **操作引导修复**：定位未开启时直达系统定位设置；无法读取时可重试或手动输入，不再反复要求已授予的权限
-            - **v4.3.2 三项收尾优化**：完整网络检测降至每 15 秒一次，实时网速仍每秒独立刷新，降低前台耗电与网络请求
-            - **全账号加密备份**：导出全部已保存账号，导出密码二次确认，写入后重新读取并试解密校验；兼容恢复旧版单账号备份
-            - **当前 Wi-Fi 一键受信**：高级页显示当前 SSID 和受信状态，可一键加入名单；无定位权限时提供明确引导
-            - **v4.3.1 指标修复**：三格统一高度、数值居中且字号一致；上下行网速改为每秒独立设备流量采样，低流量也能显示变化
-            - **v4.3.0 十一项体验与安全升级**：在线按钮去重、更新时间、忙碌文案锁定、日志脱敏、大字体适配、前台静默刷新
-            - **智能与安全**：按 SSID 学习策略成功率和耗时、受信校园网名单、自动成功免打扰且连续失败才提醒
-            - **本地统计与加密备份**：今日/累计认证质量统计，AES-256-GCM 密码加密配置导出与恢复
-            - **状态化操作按钮**：在线只检测、待认证一键认证、未连 Wi-Fi 打开连接面板、未配置账号直达账号页
-            - **首页信息精简**：在线说明不再重复指标；账号脱敏显示；上下行网速分两行完整展示
-            - **自动版本发布**：Release 标签与标题自动读取 app/build.gradle.kts 中的 versionName
-            - **全新分层界面**：一级首页只留连接状态主卡 + 两个二级入口（去掉重复的右上角入口），账号策略与「服务·工具·日志」各占独立页面，高级网关为三级页
-            - **服务开关移到二级页**：在校守护 / 离校已关一键切换，一级首页入口副标题实时显示服务状态
-            - **全自动无感直连**：连入校园网 Wi-Fi 或触发门禁提醒时后台毫秒级自动认证，无需再手动点击
-            - **桌面 2×1 小组件原地直连 & 实时刷新**：点击小组件原地直接连接（零页面跳转、零灰屏弹窗），亮屏自动刷新实时网速与延迟
-            - **极速四重策略秒切引擎**：并发预检 + 会话 Cookie 预热 + 网卡强绑 + 兼容穿透，失败自动换方法，后台异步防闪断自愈
+            - **v4.3.2 三项收尾优化**：完整网络检测降至每 15 秒一次，实时网速每秒独立刷新；全账号加密备份与当前 Wi-Fi 一键受信
+            - **全新分层界面 & 无感自动直连**：一级首页极简状态卡、在校守护一键开关、2×1 桌面小组件原地直连、极速四重策略秒切引擎
 
-            点击下方 **CampusLogin-debug.apk** 即可直接下载安装。
-          files: CampusLogin-debug.apk
+            点击下方 **${{ steps.app_version.outputs.apk_file }}** 即可直接下载安装。
+            > 首次从 Debug 包切换为正式 Release 包时，请先在 App 内导出加密备份，卸载旧 Debug 版后再安装 Release 版并恢复备份；此后所有 Release 更新均可直接覆盖安装。
+          files: ${{ steps.app_version.outputs.apk_file }}
           overwrite_files: true
           make_latest: true

@@ -1,4 +1,4 @@
-# 校园网快连 v4.3.4（Android）
+# 校园网快连 v4.3.5（Android）
 
 由 Windows 端 `CampusLogin` 移植并针对 Android 持续增强的原生应用，使用 Kotlin + Material 3，包名为 `com.campus.autologin`。
 
@@ -41,16 +41,23 @@
 
 ## 下载与安装
 
-- [下载 CampusLogin v4.3.4 APK](https://github.com/xiy88120-creator/campus-login-android/releases/download/v4.3.4/CampusLogin-debug.apk)
-- 也可前往本仓库 **Releases** 页面下载对应版本的 `CampusLogin-debug.apk`。
-- 当前发布的是 Debug 测试包；同签名版本可覆盖安装并保留账号与设置。若系统提示签名不一致，请先备份配置，再卸载旧版后安装。
+- 前往本仓库 **Releases** 页面下载对应版本的 `CampusLogin-release.apk`（正式签名包）或 `CampusLogin-debug.apk`（未配置签名 Secrets 时的回退包）。
+- 同签名版本可直接覆盖安装并保留账号与设置；首次从 Debug 测试包切换为正式 Release 包时，请先在 App 内导出加密备份，卸载旧版后再安装 Release 版并恢复备份。
 
 ## 本地或云端编译
 
 环境要求：JDK 17、Android SDK 35、Gradle 8.11.1。
 
 ```powershell
+# Debug 测试包
 gradle assembleDebug
+
+# 正式 Release 签名包（需预先设置 RELEASE_KEYSTORE_PATH / RELEASE_STORE_PASSWORD / RELEASE_KEY_ALIAS / RELEASE_KEY_PASSWORD）
+gradle assembleRelease
 ```
 
-构建产物位于 `app/build/outputs/apk/debug/app-debug.apk`。推送到 `main` 分支会触发 `.github/workflows/build-apk.yml`，自动编译 APK、读取 `versionName` 并创建对应版本的 GitHub Release。
+推送到 `main` 分支会触发 `.github/workflows/build-apk.yml`，自动读取 `versionName` 并发布 GitHub Release。在仓库 `Settings -> Secrets and variables -> Actions` 中配置以下 4 个 Secrets 后，云端构建将自动产出正式签名 Release APK：
+- `RELEASE_KEYSTORE_BASE64`
+- `RELEASE_STORE_PASSWORD`
+- `RELEASE_KEY_ALIAS`
+- `RELEASE_KEY_PASSWORD`

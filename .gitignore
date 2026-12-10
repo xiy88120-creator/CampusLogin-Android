@@ -10,4 +10,5 @@ local.properties
 .cxx/
 *.keystore
 *.jks
+/signing/
 一键推送到GitHub.bat

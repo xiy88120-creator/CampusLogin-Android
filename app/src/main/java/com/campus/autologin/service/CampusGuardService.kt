@@ -652,7 +652,7 @@ class CampusGuardService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_wifi)
+            .setSmallIcon(R.drawable.ic_tile_wifi)
             .setContentTitle("校园网连续认证失败")
             .setContentText("$reason，请打开应用检查账号或网络")
             .setContentIntent(contentIntent)

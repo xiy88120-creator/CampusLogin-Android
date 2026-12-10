@@ -677,6 +677,12 @@ class CampusLoginEngine(context: Context) {
                     LoginResult.Failed(friendly) to -1
                 }
             }
+        } catch (e: java.net.NoRouteToHostException) {
+            if (wifi.ipv4.startsWith("192.168.")) {
+                LoginResult.PortalNotReadyBadDhcp(wifi.ipv4) to -1
+            } else {
+                LoginResult.PortalNotReady(portalHost, portalPort) to -1
+            }
         } catch (e: java.net.ConnectException) {
             if (wifi.ipv4.startsWith("192.168.")) {
                 LoginResult.PortalNotReadyBadDhcp(wifi.ipv4) to -1
@@ -684,7 +690,17 @@ class CampusLoginEngine(context: Context) {
                 LoginResult.PortalNotReady(portalHost, portalPort) to -1
             }
         } catch (e: java.net.SocketTimeoutException) {
-            LoginResult.PortalNotReady(portalHost, portalPort) to -1
+            if (wifi.ipv4.startsWith("192.168.")) {
+                LoginResult.PortalNotReadyBadDhcp(wifi.ipv4) to -1
+            } else {
+                LoginResult.PortalNotReady(portalHost, portalPort) to -1
+            }
+        } catch (e: java.net.SocketException) {
+            if (wifi.ipv4.startsWith("192.168.")) {
+                LoginResult.PortalNotReadyBadDhcp(wifi.ipv4) to -1
+            } else {
+                LoginResult.PortalNotReady(portalHost, portalPort) to -1
+            }
         } catch (e: Exception) {
             val msg = e.message ?: e.javaClass.simpleName
             if (attempt == totalAttempts) {

@@ -59,6 +59,10 @@ class CampusGuardService : Service() {
     private var screenReceiverRegistered = false
     private var screenTickerJob: Job? = null
     private var autoAuthJob: Job? = null
+    private var delayedHealJob: Job? = null
+
+    @Volatile
+    private var pendingWifiRecheck: Boolean = false
 
     @Volatile
     private var lastAutoAttemptIp: String? = null
@@ -105,6 +109,7 @@ class CampusGuardService : Service() {
 
         override fun onLost(network: Network) {
             lastCaptiveFlag = false
+            delayedHealJob?.cancel()
             scope.launch {
                 delay(150L)
                 val snap = resolver.inspectLocalWifiSnapshot()
@@ -168,6 +173,30 @@ class CampusGuardService : Service() {
             ACTION_STOP_GUARD -> {
                 stopSelf()
                 return START_NOT_STICKY
+            }
+
+            ACTION_DISABLE_FROM_NOTIFICATION -> {
+                store.setAutoGuardEnabled(false)
+                WifiAutoJobService.cancel(applicationContext)
+                CampusWidgetProvider.syncFromLocalSnapshot(applicationContext)
+                CampusWidgetProvider.refreshAllWidgets(applicationContext)
+                Toast.makeText(
+                    applicationContext,
+                    "已关闭校园网自动守护服务（离校零后台）",
+                    Toast.LENGTH_SHORT
+                ).show()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+
+            ACTION_FORCE_RESET_AND_CHECK -> {
+                lastFatalFailTimeMs = 0L
+                lastAutoAttemptTimeMs = 0L
+                lastAutoAttemptIp = null
+                if (isScreenInteractive()) {
+                    startScreenTickerIfNeeded()
+                }
+                onWifiEvent(triggerAutoAuth = true, forceBypassCooldown = true, tag = "手动开启/更新")
             }
 
             ACTION_TRIGGER_LOGIN -> {
@@ -287,17 +316,25 @@ class CampusGuardService : Service() {
         forceBypassCooldown: Boolean,
         tag: String
     ) {
-        if (autoAuthJob?.isActive == true) return
+        if (autoAuthJob?.isActive == true) {
+            // 正在上一轮认证时收到新网卡/DHCP 租约事件（如光猫 192.168.1.2 切换为校园网 100.x）：标记排队，绝不漏检
+            if (forceBypassCooldown || (ipv4 != null && ipv4 != lastAutoAttemptIp)) {
+                pendingWifiRecheck = true
+            }
+            return
+        }
         val now = System.currentTimeMillis()
         if (!forceBypassCooldown && ipv4 != null && ipv4 == lastAutoAttemptIp) {
             if (now - lastFatalFailTimeMs < FATAL_COOLDOWN_MS) return
             if (now - lastAutoAttemptTimeMs < AUTO_RETRY_COOLDOWN_MS) return
         }
 
+        delayedHealJob?.cancel()
         autoAuthJob = scope.launch {
             val config = store.loadConfig()
             if (!config.autoGuardEnabled || !config.hasCredentials) return@launch
 
+            pendingWifiRecheck = false
             lastAutoAttemptIp = ipv4
             lastAutoAttemptTimeMs = System.currentTimeMillis()
 
@@ -305,7 +342,7 @@ class CampusGuardService : Service() {
                 context = applicationContext,
                 statusText = "自动连接...",
                 pillText = "认证中",
-                detailText = "检测到校园网，自动认证中"
+                detailText = "检测到待认证网络，自动连接中"
             )
             updateForegroundNotification("检测到待认证 Wi-Fi，正在自动连接...")
 
@@ -334,8 +371,59 @@ class CampusGuardService : Service() {
                     updateForegroundNotification("自动连接暂停 · ${result.shortStatus}")
                 }
 
+                is LoginResult.PortalNotReady,
+                is LoginResult.PortalNotReadyBadDhcp -> {
+                    updateForegroundNotification("等待校园网网关就绪 (${result.shortStatus})")
+                    scheduleDelayedLeaseHealCheck(ipv4)
+                }
+
                 else -> {
                     updateForegroundNotification("校园网守护中 · ${result.shortStatus}")
+                }
+            }
+
+            // 若认证期间 DHCP 已经下发了新 IP（如从 192.168.1.2 变为 100.83.x.x），立即无缝接力认证！
+            val latestSnap = resolver.inspectLocalWifiSnapshot()
+            val ipSwitched = latestSnap.hasWifi &&
+                !latestSnap.isValidated &&
+                !latestSnap.ipv4.isNullOrBlank() &&
+                latestSnap.ipv4 != ipv4
+            if ((pendingWifiRecheck || ipSwitched) && latestSnap.hasWifi && !latestSnap.isValidated) {
+                pendingWifiRecheck = false
+                delay(150L)
+                triggerAutoAuthLocked(
+                    ipv4 = latestSnap.ipv4,
+                    forceBypassCooldown = true,
+                    tag = "租约就绪接力"
+                )
+            }
+        }
+    }
+
+    /**
+     * 针对光猫冷启动临时租约（192.168.*）或刚连上 Wi-Fi 路由尚未收敛的情况：
+     * 自动在 2.5 秒和 6 秒后各静默复查一次（共 2 次即止，非校园网路由器绝不死循环耗电）。
+     */
+    private fun scheduleDelayedLeaseHealCheck(previousIp: String?) {
+        delayedHealJob?.cancel()
+        delayedHealJob = scope.launch {
+            for (waitMs in listOf(2_500L, 4_000L)) {
+                delay(waitMs)
+                val cfg = store.loadConfig()
+                if (!cfg.autoGuardEnabled || !cfg.hasCredentials) return@launch
+                val snap = resolver.inspectLocalWifiSnapshot()
+                if (!snap.hasWifi || snap.isValidated) return@launch
+                if (autoAuthJob?.isActive == true) return@launch
+
+                // 若 IP 已切换为新地址，或首次复查网关可能已收敛，自动再试一次
+                val ipChanged = snap.ipv4 != previousIp
+                if (ipChanged || waitMs == 2_500L) {
+                    triggerAutoAuthLocked(
+                        ipv4 = snap.ipv4,
+                        forceBypassCooldown = true,
+                        tag = if (ipChanged) "新租约自愈" else "延迟复查"
+                    )
+                    return@launch
                 }
             }
         }
@@ -575,11 +663,21 @@ class CampusGuardService : Service() {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val stopIntent = Intent(this, CampusGuardService::class.java).apply {
+            action = ACTION_DISABLE_FROM_NOTIFICATION
+        }
+        val stopPi = PendingIntent.getService(
+            this,
+            1,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_tile_wifi)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(contentText)
             .setContentIntent(pi)
+            .addAction(0, "暂停服务（离校）", stopPi)
             .setOngoing(true)
             .setSilent(true)
             .setShowWhen(false)
@@ -614,6 +712,7 @@ class CampusGuardService : Service() {
     }
 
     override fun onDestroy() {
+        delayedHealJob?.cancel()
         stopScreenTicker()
         unregisterScreenReceiver()
         unregisterWifiCallback()
@@ -632,6 +731,8 @@ class CampusGuardService : Service() {
 
         const val ACTION_ENSURE_GUARD = "com.campus.autologin.ACTION_ENSURE_GUARD"
         const val ACTION_STOP_GUARD = "com.campus.autologin.ACTION_STOP_GUARD"
+        const val ACTION_DISABLE_FROM_NOTIFICATION = "com.campus.autologin.ACTION_DISABLE_FROM_NOTIFICATION"
+        const val ACTION_FORCE_RESET_AND_CHECK = "com.campus.autologin.ACTION_FORCE_RESET_AND_CHECK"
         const val ACTION_TRIGGER_LOGIN = "com.campus.autologin.ACTION_TRIGGER_LOGIN"
         const val ACTION_REFRESH_WIDGET_NOW = "com.campus.autologin.ACTION_REFRESH_WIDGET_NOW"
 
@@ -671,6 +772,17 @@ class CampusGuardService : Service() {
                 }
             }
             return startActionSafely(appCtx, intent)
+        }
+
+        fun resetCooldownAndCheck(context: Context) {
+            val appCtx = context.applicationContext
+            val cfg = SecureCredentialStore(appCtx).loadConfig()
+            if (cfg.autoGuardEnabled) {
+                WifiAutoJobService.schedule(appCtx)
+                startActionSafely(appCtx, Intent(appCtx, CampusGuardService::class.java).apply {
+                    action = ACTION_FORCE_RESET_AND_CHECK
+                })
+            }
         }
 
         fun requestImmediateWidgetRefresh(context: Context) {

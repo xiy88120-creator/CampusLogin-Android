@@ -69,6 +69,7 @@ class MainActivity : AppCompatActivity() {
         setupListeners()
         setupQuickAccessCard()
         setupStrategyChips()
+        refreshGuardCardUi()
         CampusGuardService.syncGuardState(this)
         refreshBatteryOptButton()
         refreshSavedAccountChips()
@@ -77,6 +78,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        val latest = credentialStore.loadConfig()
+        currentConfig = currentConfig.copy(autoGuardEnabled = latest.autoGuardEnabled)
+        refreshGuardCardUi()
         refreshSavedAccountChips()
         refreshLogsView()
         refreshBatteryOptButton()
@@ -107,17 +111,37 @@ class MainActivity : AppCompatActivity() {
         currentConfig = credentialStore.loadConfig()
         binding.etUsername.setText(currentConfig.username)
         binding.etPassword.setText(currentConfig.password)
-        binding.switchAutoGuard.isChecked = currentConfig.autoGuardEnabled
         binding.switchAutoOnOpen.isChecked = currentConfig.autoLoginOnOpen
+        refreshGuardCardUi()
     }
 
     private fun collectConfigFromUi(): AppConfig {
         return currentConfig.copy(
             username = binding.etUsername.text?.toString()?.trim().orEmpty(),
             password = binding.etPassword.text?.toString()?.trim().orEmpty(),
-            autoGuardEnabled = binding.switchAutoGuard.isChecked,
             autoLoginOnOpen = binding.switchAutoOnOpen.isChecked
         )
+    }
+
+    private fun refreshGuardCardUi() {
+        val enabled = currentConfig.autoGuardEnabled
+        if (enabled) {
+            binding.tvGuardTitle.text = "● 自动联网服务：运行中（在校）"
+            binding.tvGuardTitle.setTextColor(ContextCompat.getColor(this, R.color.status_online_fg))
+            binding.tvGuardSubtitle.text = "连上校园网自动认证 · 桌面小组件实时刷新"
+            binding.btnToggleGuard.text = "关闭服务"
+            binding.btnToggleGuard.backgroundTintList =
+                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.status_error_bg))
+            binding.btnToggleGuard.setTextColor(ContextCompat.getColor(this, R.color.status_error_fg))
+        } else {
+            binding.tvGuardTitle.text = "○ 自动联网服务：已关闭（离校省电）"
+            binding.tvGuardTitle.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            binding.tvGuardSubtitle.text = "后台服务已完全停止，不在学校时零驻留零耗电"
+            binding.btnToggleGuard.text = "开启服务"
+            binding.btnToggleGuard.backgroundTintList =
+                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.brand_primary))
+            binding.btnToggleGuard.setTextColor(ContextCompat.getColor(this, R.color.brand_on_primary))
+        }
     }
 
     private fun setupListeners() {
@@ -130,7 +154,7 @@ class MainActivity : AppCompatActivity() {
             }
             currentConfig = config
             credentialStore.saveConfig(config)
-            CampusGuardService.syncGuardState(this)
+            CampusGuardService.resetCooldownAndCheck(this)
             refreshSavedAccountChips()
             CampusWidgetProvider.refreshAllWidgets(this)
             runLogin(config)
@@ -150,12 +174,22 @@ class MainActivity : AppCompatActivity() {
             openWifiPanel()
         }
 
-        binding.switchAutoGuard.setOnCheckedChangeListener { _, isChecked ->
-            currentConfig = currentConfig.copy(autoGuardEnabled = isChecked)
-            credentialStore.setAutoGuardEnabled(isChecked)
-            CampusGuardService.syncGuardState(this)
+        binding.btnToggleGuard.setOnClickListener {
+            val nextEnabled = !currentConfig.autoGuardEnabled
+            currentConfig = currentConfig.copy(autoGuardEnabled = nextEnabled)
+            credentialStore.setAutoGuardEnabled(nextEnabled)
+            refreshGuardCardUi()
             refreshBatteryOptButton()
-            showToast(if (isChecked) "已开启连上校园网自动无感认证与小组件实时刷新" else "已关闭后台自动守护")
+            if (nextEnabled) {
+                CampusGuardService.resetCooldownAndCheck(this)
+                logStore.append("[服务] 已开启自动联网守护服务（在校模式）。")
+                showToast("已开启自动联网服务")
+            } else {
+                CampusGuardService.syncGuardState(this)
+                logStore.append("[服务] 已关闭自动联网守护服务（离校零后台模式）。")
+                showToast("已关闭自动服务（后台已彻底退出）")
+            }
+            refreshLogsView()
         }
 
         binding.btnBatteryOpt.setOnClickListener {
@@ -175,7 +209,7 @@ class MainActivity : AppCompatActivity() {
             }
             currentConfig = config
             credentialStore.saveConfig(config)
-            CampusGuardService.syncGuardState(this)
+            CampusGuardService.resetCooldownAndCheck(this)
             refreshSavedAccountChips()
             CampusWidgetProvider.refreshAllWidgets(this)
             logStore.append("[配置] 账号与加密密码已更新 (${config.username})。")
@@ -230,6 +264,7 @@ class MainActivity : AppCompatActivity() {
                     currentConfig = switched
                     binding.etUsername.setText(switched.username)
                     binding.etPassword.setText(switched.password)
+                    CampusGuardService.resetCooldownAndCheck(this@MainActivity)
                     refreshSavedAccountChips()
                     CampusWidgetProvider.refreshAllWidgets(this@MainActivity)
                     showToast("已切换账号：${switched.username}")

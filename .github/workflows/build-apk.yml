@@ -61,7 +61,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: CampusLogin Android v4.0.0 (最新构建)
+          name: CampusLogin Android v4.1.0 (最新构建)
           body: |
             由 GitHub Actions 自动构建的校园网无感快连安装包（免解压直装，可直接覆盖安装）。
             - **全自动无感直连**：连入校园网 Wi-Fi 或触发门禁提醒时后台毫秒级自动认证，无需再手动点击

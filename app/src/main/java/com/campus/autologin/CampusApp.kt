@@ -6,17 +6,23 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import com.campus.autologin.service.CampusGuardService
 import com.campus.autologin.widget.CampusWidgetProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 /**
- * 在进程存活期间被动监听物理 Wi-Fi 状态变化，零常驻服务、零通知、零唤醒耗电，
- * 用于在断网/连网时自动同步桌面 1x2 小组件的 Wi-Fi 亮暗图标与网速显示。
+ * 全局应用入口：
+ * - 初始化进程级协程作用域供小组件原地直连复用
+ * - 按用户开关自动拉起无感校园网联网守护服务与桌面小组件实时刷新
  */
 class CampusApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
         registerPassiveWifiWidgetSync()
+        CampusGuardService.syncGuardState(this)
     }
 
     private fun registerPassiveWifiWidgetSync() {
@@ -55,5 +61,9 @@ class CampusApp : Application() {
             CampusWidgetProvider.refreshAllWidgets(this)
         } catch (_: Exception) {
         }
+    }
+
+    companion object {
+        val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }

@@ -211,11 +211,12 @@ class WifiNetworkResolver(context: Context) {
         network: Network,
         linkSpeedMbps: Int,
         startSample: TrafficSampleStart,
-        knownLatencyMs: Int = -1
+        knownLatencyMs: Int = -1,
+        minSampleWindowMs: Long = 120L
     ): TrafficAndLatencySnapshot {
         val elapsed = System.currentTimeMillis() - startSample.timestampMs
-        if (elapsed < 260L) {
-            delay(260L - elapsed)
+        if (minSampleWindowMs > 0L && elapsed < minSampleWindowMs) {
+            delay(minSampleWindowMs - elapsed)
         }
 
         val rttMs = if (knownLatencyMs > 0) knownLatencyMs else measureTcpLatencyMs(network)
@@ -256,12 +257,12 @@ class WifiNetworkResolver(context: Context) {
         )
     }
 
-    private fun measureTcpLatencyMs(network: Network): Int {
+    fun measureTcpLatencyMs(network: Network): Int {
         for (host in listOf("223.5.5.5", "119.29.29.29", "180.76.76.76")) {
             val start = System.currentTimeMillis()
             try {
                 network.socketFactory.createSocket().use { socket ->
-                    socket.connect(InetSocketAddress(host, 443), 750)
+                    socket.connect(InetSocketAddress(host, 443), 650)
                 }
                 return (System.currentTimeMillis() - start).toInt().coerceAtLeast(1)
             } catch (_: Exception) {

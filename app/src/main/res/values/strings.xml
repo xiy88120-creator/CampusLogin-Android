@@ -7,15 +7,17 @@
     <string name="shortcut_short_label">极速联网</string>
     <string name="shortcut_long_label">校园网极速一键认证</string>
     <string name="widget_label">校园网快连</string>
-    <string name="widget_desc">点击即可直连 Wi-Fi 认证校园网（零后台耗电）</string>
+    <string name="widget_desc">点击原地直连校园网，实时同步网速与延迟（零跳转弹窗）</string>
     <string name="quick_login_working">正在极速认证校园网...</string>
 
-    <string name="subtitle_app">零后台常驻 · 物理 Wi-Fi 直连</string>
+    <string name="subtitle_app">无感自动直连 · 四重策略秒切 · 实时小组件</string>
     <string name="btn_diagnose">网络体检</string>
     <string name="btn_login_now">一键认证联网</string>
-    <string name="btn_check_status">检测状态</string>
+    <string name="btn_check_status">刷新状态</string>
     <string name="btn_wifi_panel">开关 / 重连 Wi-Fi（刷新租约）</string>
-    <string name="switch_auto_on_open">打开 App 时自动认证（零后台）</string>
+    <string name="switch_auto_guard">连上校园网自动无感连接（免手动 · 小组件实时刷新）</string>
+    <string name="btn_battery_opt">一键开启后台无感保活（防断联 / 防小组件停更）</string>
+    <string name="switch_auto_on_open">打开 App 时自动检测并认证</string>
 
     <string name="section_account">校园网账号配置</string>
     <string name="label_saved_accounts">快捷切换账号（长按可删除）</string>
@@ -25,7 +27,7 @@
     <string name="btn_advanced">高级设置</string>
 
     <string name="section_tile">快捷方式与桌面微件</string>
-    <string name="tile_desc">零后台常驻、零额外耗电。支持下拉快捷开关、桌面 2×1 小组件，以及长按 App 图标「极速联网」。</string>
+    <string name="tile_desc">支持连入 Wi-Fi 无感自动认证、桌面 2×1 小组件原地直连（零跳转弹窗、亮屏实时刷新网速与延迟）及下拉快捷磁贴。</string>
     <string name="btn_add_tile">添加到下拉快捷开关</string>
     <string name="btn_add_widget">添加桌面快捷小组件</string>
     <string name="tile_manual_hint">提示：在手机下拉控制中心点击「编辑」，将「校园网联网」拖到常用区域即可。</string>

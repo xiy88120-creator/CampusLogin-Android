@@ -58,6 +58,7 @@ data class AppConfig(
     val cachedWlanAcName: String = DEFAULT_WLAN_AC_NAME,
     val cachedNasIp: String = DEFAULT_NAS_IP,
     val autoLoginOnOpen: Boolean = true,
+    val autoGuardEnabled: Boolean = true,
     val strategyMode: AuthStrategyMode = AuthStrategyMode.AUTO
 ) {
     val hasCredentials: Boolean

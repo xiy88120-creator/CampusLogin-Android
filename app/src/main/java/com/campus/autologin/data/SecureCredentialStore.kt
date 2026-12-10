@@ -48,6 +48,7 @@ class SecureCredentialStore(context: Context) {
             ?.takeIf { it.isNotBlank() }
             ?: AppConfig.DEFAULT_NAS_IP
         val autoLoginOnOpen = prefs.getBoolean(KEY_AUTO_LOGIN_ON_OPEN, true)
+        val autoGuardEnabled = prefs.getBoolean(KEY_AUTO_GUARD_ENABLED, true)
         val strategyMode = AuthStrategyMode.fromId(prefs.getString(KEY_STRATEGY_MODE, null))
 
         return AppConfig(
@@ -60,6 +61,7 @@ class SecureCredentialStore(context: Context) {
             cachedWlanAcName = wlanAcName,
             cachedNasIp = nasIp,
             autoLoginOnOpen = autoLoginOnOpen,
+            autoGuardEnabled = autoGuardEnabled,
             strategyMode = strategyMode
         )
     }
@@ -94,6 +96,7 @@ class SecureCredentialStore(context: Context) {
                 config.cachedNasIp.trim().ifEmpty { AppConfig.DEFAULT_NAS_IP }
             )
             .putBoolean(KEY_AUTO_LOGIN_ON_OPEN, config.autoLoginOnOpen)
+            .putBoolean(KEY_AUTO_GUARD_ENABLED, config.autoGuardEnabled)
             .putString(KEY_STRATEGY_MODE, config.strategyMode.id)
             .apply()
 
@@ -104,6 +107,10 @@ class SecureCredentialStore(context: Context) {
 
     fun setAutoLoginOnOpen(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_LOGIN_ON_OPEN, enabled).apply()
+    }
+
+    fun setAutoGuardEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_GUARD_ENABLED, enabled).apply()
     }
 
     fun setStrategyMode(mode: AuthStrategyMode) {
@@ -350,6 +357,7 @@ class SecureCredentialStore(context: Context) {
         private const val KEY_CACHED_WLAN_AC_NAME = "cached_wlan_ac_name"
         private const val KEY_CACHED_NAS_IP = "cached_nas_ip"
         private const val KEY_AUTO_LOGIN_ON_OPEN = "auto_login_on_open"
+        private const val KEY_AUTO_GUARD_ENABLED = "auto_guard_enabled"
         private const val KEY_STRATEGY_MODE = "strategy_mode"
         private const val KEY_LAST_SUCCESS_METHOD = "last_success_method"
         private const val KEY_LAST_COST_MS = "last_cost_ms"

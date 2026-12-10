@@ -7,19 +7,35 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
+import android.widget.Toast
 import androidx.core.content.ContextCompat
+import com.campus.autologin.CampusApp
 import com.campus.autologin.R
+import com.campus.autologin.core.CampusLoginEngine
+import com.campus.autologin.core.LoginResult
 import com.campus.autologin.core.WifiNetworkResolver
+import com.campus.autologin.data.AuthStrategyMode
 import com.campus.autologin.data.SecureCredentialStore
 import com.campus.autologin.data.WidgetBadgeStyle
-import com.campus.autologin.ui.QuickLoginActivity
+import com.campus.autologin.service.CampusGuardService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * 横向 1x2 桌面快捷微件（上下双层左右对齐，外层透明留白与桌面软件图标齐平）：
- * - 第一行：亮/暗 Wi-Fi 圆标 + 连接状态 | 协商速率/操作胶囊
- * - 第二行：上下行实时网速（或脱敏 IP） | 外网延迟 (ms)
+ * 横向 1x2 桌面快捷微件（原地直连版，零页面跳转、零弹窗遮挡）：
+ * - 点击小组件直接通过广播在后台原地发起极速认证，并在小组件卡片上实时显示「连接中... / 切换中... / 已连接」
+ * - 配合 CampusGuardService 在亮屏时自动刷新实时网速与外网延迟，Wi-Fi 状态变化时秒级自动更新
  */
 class CampusWidgetProvider : AppWidgetProvider() {
+
+    override fun onEnabled(context: Context) {
+        super.onEnabled(context)
+        syncFromLocalSnapshot(context)
+        refreshAllWidgets(context)
+        CampusGuardService.syncGuardState(context)
+        CampusGuardService.requestImmediateWidgetRefresh(context)
+    }
 
     override fun onUpdate(
         context: Context,
@@ -30,9 +46,117 @@ class CampusWidgetProvider : AppWidgetProvider() {
         for (appWidgetId in appWidgetIds) {
             updateWidget(context, appWidgetManager, appWidgetId)
         }
+        CampusGuardService.syncGuardState(context)
+        CampusGuardService.requestImmediateWidgetRefresh(context)
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        super.onReceive(context, intent)
+        if (intent.action == ACTION_WIDGET_TAP) {
+            handleWidgetTapInPlace(context)
+        }
+    }
+
+    private fun handleWidgetTapInPlace(context: Context) {
+        val appCtx = context.applicationContext
+        val store = SecureCredentialStore(appCtx)
+        val config = store.loadConfig()
+
+        if (!config.hasCredentials) {
+            Toast.makeText(
+                appCtx,
+                "请先打开「校园网快连」填写并保存账号密码",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        // 0ms 原地反馈：直接在桌面小组件上切换为「连接中...」，绝不跳转任何界面
+        showConnectingState(
+            context = appCtx,
+            statusText = "连接中...",
+            pillText = "认证中",
+            detailText = "正在原地极速连接..."
+        )
+
+        val delegated = CampusGuardService.triggerDirectLogin(
+            context = appCtx,
+            sourceTag = "桌面小组件",
+            showToast = true
+        )
+        if (!delegated) {
+            val pendingResult = goAsync()
+            CampusApp.applicationScope.launch {
+                try {
+                    val result = CampusLoginEngine(appCtx).login(
+                        config = config,
+                        sourceTag = "桌面小组件"
+                    )
+                    val last = store.loadLastResult()
+                    val toastMsg = if (last.isConnected) {
+                        val method = AuthStrategyMode.fromId(last.lastSuccessMethodId)
+                        val suffix = if (result is LoginResult.Success) " · ${method.shortTitle}" else ""
+                        "${last.statusLabel} · ${last.pillText} · ${last.latencyText}$suffix"
+                    } else {
+                        result.detailMessage
+                    }
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(appCtx, toastMsg, Toast.LENGTH_SHORT).show()
+                    }
+                } finally {
+                    runCatching { pendingResult.finish() }
+                }
+            }
+        }
     }
 
     companion object {
+        const val ACTION_WIDGET_TAP = "com.campus.autologin.ACTION_WIDGET_TAP"
+
+        fun hasAnyWidget(context: Context): Boolean {
+            val appCtx = context.applicationContext
+            val manager = AppWidgetManager.getInstance(appCtx) ?: return false
+            val ids = runCatching {
+                manager.getAppWidgetIds(ComponentName(appCtx, CampusWidgetProvider::class.java))
+            }.getOrNull()
+            return ids != null && ids.isNotEmpty()
+        }
+
+        fun showConnectingState(
+            context: Context,
+            statusText: String = "连接中...",
+            pillText: String = "认证中",
+            detailText: String = "正在自动连接..."
+        ) {
+            val appCtx = context.applicationContext
+            val manager = AppWidgetManager.getInstance(appCtx) ?: return
+            val ids = runCatching {
+                manager.getAppWidgetIds(ComponentName(appCtx, CampusWidgetProvider::class.java))
+            }.getOrNull() ?: return
+            if (ids.isEmpty()) return
+
+            val statusColor = ContextCompat.getColor(appCtx, R.color.brand_primary)
+            val pillFg = ContextCompat.getColor(appCtx, R.color.status_pending_fg)
+            val secondaryColor = ContextCompat.getColor(appCtx, R.color.text_secondary)
+
+            for (id in ids) {
+                val pendingIntent = buildTapPendingIntent(appCtx, id)
+                val views = RemoteViews(appCtx.packageName, R.layout.appwidget_campus_login).apply {
+                    setImageViewResource(R.id.ivWidgetIcon, R.drawable.ic_widget_wifi_on)
+                    setTextViewText(R.id.tvWidgetStatus, statusText)
+                    setTextColor(R.id.tvWidgetStatus, statusColor)
+                    setTextViewText(R.id.tvWidgetPill, pillText)
+                    setTextColor(R.id.tvWidgetPill, pillFg)
+                    setInt(R.id.tvWidgetPill, "setBackgroundResource", R.drawable.bg_widget_pill_warn)
+                    setTextViewText(R.id.tvWidgetSpeed, detailText)
+                    setTextViewText(R.id.tvWidgetLatency, "...")
+                    setTextColor(R.id.tvWidgetLatency, secondaryColor)
+                    setOnClickPendingIntent(R.id.widgetRoot, pendingIntent)
+                }
+                manager.updateAppWidget(id, views)
+            }
+        }
+
         fun syncFromLocalSnapshot(context: Context) {
             val resolver = WifiNetworkResolver(context)
             val store = SecureCredentialStore(context)
@@ -41,20 +165,17 @@ class CampusWidgetProvider : AppWidgetProvider() {
 
             when {
                 snapshot.hasWifi && snapshot.isValidated -> {
-                    val keepRecent = last.isConnected &&
-                        last.badgeStyle == WidgetBadgeStyle.OK &&
-                        (System.currentTimeMillis() - last.updatedAtMillis) < 12_000L
-                    if (!keepRecent) {
-                        val pill = if (snapshot.linkSpeedMbps > 0) "${snapshot.linkSpeedMbps}M" else "在线"
-                        store.updateLastResult(
-                            statusLabel = "已连接",
-                            isConnected = true,
-                            pillText = pill,
-                            badgeStyle = WidgetBadgeStyle.OK,
-                            speedText = "↓0K/s ↑0K/s",
-                            latencyText = last.latencyText.takeIf { it != "--" && it != "未放行" } ?: "在线"
-                        )
-                    }
+                    val pill = if (snapshot.linkSpeedMbps > 0) "${snapshot.linkSpeedMbps}M" else "在线"
+                    val keepRecentSpeed = last.isConnected &&
+                        (System.currentTimeMillis() - last.updatedAtMillis) < 15_000L
+                    store.updateLastResult(
+                        statusLabel = "已连接",
+                        isConnected = true,
+                        pillText = pill,
+                        badgeStyle = WidgetBadgeStyle.OK,
+                        speedText = if (keepRecentSpeed) last.speedText else "↓0K/s ↑0K/s",
+                        latencyText = last.latencyText.takeIf { it != "--" && it != "未放行" } ?: "在线"
+                    )
                 }
 
                 snapshot.hasWifi -> {
@@ -69,16 +190,14 @@ class CampusWidgetProvider : AppWidgetProvider() {
                 }
 
                 else -> {
-                    if (!last.isConnected || (System.currentTimeMillis() - last.updatedAtMillis) > 5_000L) {
-                        store.updateLastResult(
-                            statusLabel = "未连Wi-Fi",
-                            isConnected = false,
-                            pillText = "去连接",
-                            badgeStyle = WidgetBadgeStyle.NEUTRAL,
-                            speedText = "点击打开Wi-Fi",
-                            latencyText = "--"
-                        )
-                    }
+                    store.updateLastResult(
+                        statusLabel = "未连Wi-Fi",
+                        isConnected = false,
+                        pillText = "去连接",
+                        badgeStyle = WidgetBadgeStyle.NEUTRAL,
+                        speedText = "点击连接或开Wi-Fi",
+                        latencyText = "--"
+                    )
                 }
             }
         }
@@ -87,11 +206,24 @@ class CampusWidgetProvider : AppWidgetProvider() {
             val appContext = context.applicationContext
             val manager = AppWidgetManager.getInstance(appContext) ?: return
             val component = ComponentName(appContext, CampusWidgetProvider::class.java)
-            val ids = manager.getAppWidgetIds(component)
+            val ids = runCatching { manager.getAppWidgetIds(component) }.getOrNull() ?: return
             if (ids.isEmpty()) return
             for (id in ids) {
                 updateWidget(appContext, manager, id)
             }
+        }
+
+        private fun buildTapPendingIntent(context: Context, appWidgetId: Int): PendingIntent {
+            val tapIntent = Intent(context, CampusWidgetProvider::class.java).apply {
+                action = ACTION_WIDGET_TAP
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+            }
+            return PendingIntent.getBroadcast(
+                context,
+                appWidgetId,
+                tapIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
         }
 
         private fun updateWidget(
@@ -122,18 +254,7 @@ class CampusWidgetProvider : AppWidgetProvider() {
                 WidgetBadgeStyle.NEUTRAL -> R.drawable.bg_widget_pill_neutral to R.color.status_neutral_fg
             }
             val pillFgColor = ContextCompat.getColor(context, pillFgColorRes)
-
-            val clickIntent = Intent(context, QuickLoginActivity::class.java).apply {
-                action = QuickLoginActivity.ACTION_QUICK_LOGIN
-                putExtra(QuickLoginActivity.EXTRA_SOURCE_TAG, "桌面小组件")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            }
-            val pendingIntent = PendingIntent.getActivity(
-                context,
-                appWidgetId,
-                clickIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
+            val pendingIntent = buildTapPendingIntent(context, appWidgetId)
 
             val views = RemoteViews(context.packageName, R.layout.appwidget_campus_login).apply {
                 setImageViewResource(R.id.ivWidgetIcon, iconRes)

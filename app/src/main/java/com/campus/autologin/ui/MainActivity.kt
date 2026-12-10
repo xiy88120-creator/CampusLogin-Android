@@ -9,8 +9,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.drawable.Icon
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.LayoutInflater
 import android.view.View
@@ -33,6 +35,7 @@ import com.campus.autologin.data.SecureCredentialStore
 import com.campus.autologin.data.WidgetBadgeStyle
 import com.campus.autologin.databinding.ActivityMainBinding
 import com.campus.autologin.databinding.DialogAdvancedSettingsBinding
+import com.campus.autologin.service.CampusGuardService
 import com.campus.autologin.tile.CampusLoginTileService
 import com.campus.autologin.widget.CampusWidgetProvider
 import com.google.android.material.chip.Chip
@@ -66,6 +69,8 @@ class MainActivity : AppCompatActivity() {
         setupListeners()
         setupQuickAccessCard()
         setupStrategyChips()
+        CampusGuardService.syncGuardState(this)
+        refreshBatteryOptButton()
         refreshSavedAccountChips()
         refreshLogsView()
     }
@@ -74,6 +79,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         refreshSavedAccountChips()
         refreshLogsView()
+        refreshBatteryOptButton()
         if (!isBusy) {
             val allowAutoLogin = !autoLoginConsumedThisSession &&
                 currentConfig.autoLoginOnOpen &&
@@ -101,6 +107,7 @@ class MainActivity : AppCompatActivity() {
         currentConfig = credentialStore.loadConfig()
         binding.etUsername.setText(currentConfig.username)
         binding.etPassword.setText(currentConfig.password)
+        binding.switchAutoGuard.isChecked = currentConfig.autoGuardEnabled
         binding.switchAutoOnOpen.isChecked = currentConfig.autoLoginOnOpen
     }
 
@@ -108,6 +115,7 @@ class MainActivity : AppCompatActivity() {
         return currentConfig.copy(
             username = binding.etUsername.text?.toString()?.trim().orEmpty(),
             password = binding.etPassword.text?.toString()?.trim().orEmpty(),
+            autoGuardEnabled = binding.switchAutoGuard.isChecked,
             autoLoginOnOpen = binding.switchAutoOnOpen.isChecked
         )
     }
@@ -122,6 +130,7 @@ class MainActivity : AppCompatActivity() {
             }
             currentConfig = config
             credentialStore.saveConfig(config)
+            CampusGuardService.syncGuardState(this)
             refreshSavedAccountChips()
             CampusWidgetProvider.refreshAllWidgets(this)
             runLogin(config)
@@ -141,6 +150,18 @@ class MainActivity : AppCompatActivity() {
             openWifiPanel()
         }
 
+        binding.switchAutoGuard.setOnCheckedChangeListener { _, isChecked ->
+            currentConfig = currentConfig.copy(autoGuardEnabled = isChecked)
+            credentialStore.setAutoGuardEnabled(isChecked)
+            CampusGuardService.syncGuardState(this)
+            refreshBatteryOptButton()
+            showToast(if (isChecked) "已开启连上校园网自动无感认证与小组件实时刷新" else "已关闭后台自动守护")
+        }
+
+        binding.btnBatteryOpt.setOnClickListener {
+            requestIgnoreBatteryOptimizations()
+        }
+
         binding.switchAutoOnOpen.setOnCheckedChangeListener { _, isChecked ->
             currentConfig = currentConfig.copy(autoLoginOnOpen = isChecked)
             credentialStore.setAutoLoginOnOpen(isChecked)
@@ -154,6 +175,7 @@ class MainActivity : AppCompatActivity() {
             }
             currentConfig = config
             credentialStore.saveConfig(config)
+            CampusGuardService.syncGuardState(this)
             refreshSavedAccountChips()
             CampusWidgetProvider.refreshAllWidgets(this)
             logStore.append("[配置] 账号与加密密码已更新 (${config.username})。")
@@ -300,6 +322,41 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun refreshBatteryOptButton() {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val ignoring = pm?.isIgnoringBatteryOptimizations(packageName) == true
+        binding.btnBatteryOpt.visibility =
+            if (currentConfig.autoGuardEnabled && !ignoring) View.VISIBLE else View.GONE
+    }
+
+    @android.annotation.SuppressLint("BatteryLife")
+    private fun requestIgnoreBatteryOptimizations() {
+        try {
+            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (_: Exception) {
+                showToast("请在系统设置 → 应用设置 → 省电策略中设为「无限制」")
+            }
+        }
+    }
+
+    private fun updateTelemetryTiles(rate: String, latency: String, speed: String, online: Boolean) {
+        binding.tvMetricRate.text = rate
+        binding.tvMetricLatency.text = latency
+        binding.tvMetricLatency.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (online) R.color.status_online_fg else R.color.text_secondary
+            )
+        )
+        binding.tvMetricSpeed.text = speed
+    }
+
     private fun openWifiPanel() {
         val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             Intent(Settings.Panel.ACTION_WIFI)
@@ -334,6 +391,12 @@ class MainActivity : AppCompatActivity() {
                 binding.tvWifiIp.text = formatWifiHeaderLine(status)
                 binding.tvRadioInfo.text = status.radioText
                 binding.tvRadioInfo.visibility = if (status.radioText.isNotBlank()) View.VISIBLE else View.GONE
+                updateTelemetryTiles(
+                    rate = if (status.hasWifi) status.pillText else "--",
+                    latency = status.latencyText,
+                    speed = if (status.isOnline) status.speedText else if (status.hasWifi) "待放行" else "--",
+                    online = status.isOnline
+                )
 
                 when {
                     !status.hasWifi -> {
@@ -427,6 +490,13 @@ class MainActivity : AppCompatActivity() {
             try {
                 val result = loginEngine.login(config = config, sourceTag = sourceTag)
                 currentConfig = credentialStore.loadConfig()
+                val last = credentialStore.loadLastResult()
+                updateTelemetryTiles(
+                    rate = last.pillText,
+                    latency = last.latencyText,
+                    speed = if (last.isConnected) last.speedText else "未放行",
+                    online = last.isConnected
+                )
                 val needWifiAction = result is LoginResult.NoWifi ||
                     result is LoginResult.PortalNotReadyBadDhcp ||
                     result is LoginResult.PortalNotReady

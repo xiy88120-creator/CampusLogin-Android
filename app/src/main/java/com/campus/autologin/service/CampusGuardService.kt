@@ -1,0 +1,698 @@
+package com.campus.autologin.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.net.CaptivePortal
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.TrafficStats
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.campus.autologin.R
+import com.campus.autologin.core.CampusLoginEngine
+import com.campus.autologin.core.LoginResult
+import com.campus.autologin.core.WifiNetworkResolver
+import com.campus.autologin.data.AuthStrategyMode
+import com.campus.autologin.data.SecureCredentialStore
+import com.campus.autologin.data.WidgetBadgeStyle
+import com.campus.autologin.ui.MainActivity
+import com.campus.autologin.widget.CampusWidgetProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * 全自动无感校园网守护与桌面小组件实时刷新服务：
+ * 1. 事件驱动自动联网：连入校园网 Wi-Fi 或出现门禁弹窗状态（CAPTIVE_PORTAL / 未放行）时毫秒级自动认证，无需手动点击。
+ * 2. 桌面小组件实时同步：亮屏且存在桌面小组件时每 3 秒轻量采样本地网卡速率与延迟；息屏彻底休眠零轮询耗电。
+ * 3. 原地直连执行器：承接桌面小组件点击与系统门禁通知，全程零界面跳转、零灰屏弹窗。
+ */
+class CampusGuardService : Service() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var store: SecureCredentialStore
+    private lateinit var resolver: WifiNetworkResolver
+    private lateinit var engine: CampusLoginEngine
+
+    private var wifiCallbackRegistered = false
+    private var screenReceiverRegistered = false
+    private var screenTickerJob: Job? = null
+    private var autoAuthJob: Job? = null
+
+    @Volatile
+    private var lastAutoAttemptIp: String? = null
+
+    @Volatile
+    private var lastAutoAttemptTimeMs: Long = 0L
+
+    @Volatile
+    private var lastFatalFailTimeMs: Long = 0L
+
+    @Volatile
+    private var lastCaptiveFlag: Boolean = false
+
+    private val wifiCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            onWifiEvent(triggerAutoAuth = true, forceBypassCooldown = false, tag = "Wi-Fi连入")
+        }
+
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+            val currentIp = resolver.refreshIpv4(network)
+            val ipChanged = !currentIp.isNullOrBlank() && currentIp != lastAutoAttemptIp
+            onWifiEvent(triggerAutoAuth = true, forceBypassCooldown = ipChanged, tag = "DHCP就绪")
+        }
+
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            val isCaptive = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+            val isValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            val newlyCaptive = isCaptive && !lastCaptiveFlag
+            lastCaptiveFlag = isCaptive
+
+            if (isValidated && !isCaptive) {
+                scope.launch {
+                    refreshWidgetTelemetryOnce(measureLatency = true)
+                    updateForegroundNotification("校园网守护中 · 已在线")
+                }
+            } else {
+                onWifiEvent(
+                    triggerAutoAuth = true,
+                    forceBypassCooldown = newlyCaptive,
+                    tag = if (isCaptive) "门禁触发" else "状态待认证"
+                )
+            }
+        }
+
+        override fun onLost(network: Network) {
+            lastCaptiveFlag = false
+            scope.launch {
+                delay(150L)
+                val snap = resolver.inspectLocalWifiSnapshot()
+                if (!snap.hasWifi) {
+                    store.updateLastResult(
+                        statusLabel = "未连Wi-Fi",
+                        isConnected = false,
+                        pillText = "去连接",
+                        badgeStyle = WidgetBadgeStyle.NEUTRAL,
+                        speedText = "点击连接或开Wi-Fi",
+                        latencyText = "--"
+                    )
+                    CampusWidgetProvider.refreshAllWidgets(applicationContext)
+                    updateForegroundNotification("等待连接校园网 Wi-Fi")
+                }
+            }
+        }
+    }
+
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_ON -> {
+                    startScreenTickerIfNeeded()
+                }
+
+                Intent.ACTION_USER_PRESENT -> {
+                    startScreenTickerIfNeeded()
+                    onWifiEvent(triggerAutoAuth = true, forceBypassCooldown = true, tag = "解锁唤醒")
+                }
+
+                Intent.ACTION_SCREEN_OFF -> {
+                    stopScreenTicker()
+                }
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        store = SecureCredentialStore(applicationContext)
+        resolver = WifiNetworkResolver(applicationContext)
+        engine = CampusLoginEngine(applicationContext)
+
+        ensureNotificationChannel()
+        startForegroundSafely("校园网无感自动守护运行中")
+        registerWifiCallback()
+        registerScreenReceiver()
+        WifiAutoJobService.schedule(applicationContext)
+
+        if (isScreenInteractive()) {
+            startScreenTickerIfNeeded()
+        }
+        onWifiEvent(triggerAutoAuth = true, forceBypassCooldown = false, tag = "守护启动")
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForegroundSafely(null)
+
+        when (intent?.action) {
+            ACTION_STOP_GUARD -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+
+            ACTION_TRIGGER_LOGIN -> {
+                val sourceTag = intent.getStringExtra(EXTRA_SOURCE_TAG) ?: "快捷触发"
+                val showToast = intent.getBooleanExtra(EXTRA_SHOW_TOAST, true)
+                @Suppress("DEPRECATION")
+                val captivePortal = runCatching {
+                    intent.getParcelableExtra<CaptivePortal>(EXTRA_CAPTIVE_PORTAL)
+                }.getOrNull()
+                handleDirectLoginCommand(sourceTag, showToast, captivePortal)
+            }
+
+            ACTION_REFRESH_WIDGET_NOW -> {
+                scope.launch {
+                    refreshWidgetTelemetryOnce(measureLatency = true)
+                }
+            }
+
+            else -> {
+                if (isScreenInteractive()) {
+                    startScreenTickerIfNeeded()
+                }
+                onWifiEvent(triggerAutoAuth = true, forceBypassCooldown = false, tag = "状态同步")
+            }
+        }
+
+        val keepResident = store.loadConfig().autoGuardEnabled
+        return if (keepResident) START_STICKY else START_NOT_STICKY
+    }
+
+    private fun handleDirectLoginCommand(
+        sourceTag: String,
+        showToast: Boolean,
+        captivePortal: CaptivePortal?
+    ) {
+        scope.launch {
+            val config = store.loadConfig()
+            if (!config.hasCredentials) {
+                CampusWidgetProvider.syncFromLocalSnapshot(applicationContext)
+                CampusWidgetProvider.refreshAllWidgets(applicationContext)
+                if (showToast) {
+                    showMainToast("请先打开「校园网快连」保存账号密码")
+                }
+                stopIfOneShot(config.autoGuardEnabled)
+                return@launch
+            }
+
+            CampusWidgetProvider.showConnectingState(
+                context = applicationContext,
+                statusText = "连接中...",
+                pillText = "认证中",
+                detailText = "正在自动认证校园网..."
+            )
+            updateForegroundNotification("正在认证校园网...")
+
+            val result = engine.login(
+                config = config,
+                sourceTag = sourceTag,
+                autoMode = false
+            )
+            val isOk = result is LoginResult.Success || result is LoginResult.AlreadyOnline
+            if (isOk) {
+                runCatching { captivePortal?.reportCaptivePortalDismissed() }
+                val last = store.loadLastResult()
+                updateForegroundNotification("校园网守护中 · ${last.statusLabel} (${last.latencyText})")
+                if (showToast) {
+                    val method = AuthStrategyMode.fromId(last.lastSuccessMethodId)
+                    val suffix = if (result is LoginResult.Success) " · ${method.shortTitle}" else ""
+                    showMainToast("${last.statusLabel} · ${last.pillText} · ${last.latencyText}$suffix")
+                }
+            } else {
+                updateForegroundNotification("校园网守护中 · ${result.shortStatus}")
+                if (showToast) {
+                    showMainToast(result.detailMessage)
+                }
+            }
+
+            stopIfOneShot(store.loadConfig().autoGuardEnabled)
+        }
+    }
+
+    private fun onWifiEvent(
+        triggerAutoAuth: Boolean,
+        forceBypassCooldown: Boolean,
+        tag: String
+    ) {
+        scope.launch {
+            val snap = resolver.inspectLocalWifiSnapshot()
+            CampusWidgetProvider.syncFromLocalSnapshot(applicationContext)
+            CampusWidgetProvider.refreshAllWidgets(applicationContext)
+
+            if (!snap.hasWifi) {
+                updateForegroundNotification("等待连接校园网 Wi-Fi")
+                return@launch
+            }
+
+            val config = store.loadConfig()
+            if (!triggerAutoAuth || !config.autoGuardEnabled || !config.hasCredentials) {
+                if (snap.isValidated) {
+                    refreshWidgetTelemetryOnce(measureLatency = true)
+                }
+                return@launch
+            }
+
+            if (snap.isValidated) {
+                refreshWidgetTelemetryOnce(measureLatency = true)
+                updateForegroundNotification("校园网守护中 · 已在线")
+                return@launch
+            }
+
+            triggerAutoAuthLocked(snap.ipv4, forceBypassCooldown, tag)
+        }
+    }
+
+    private fun triggerAutoAuthLocked(
+        ipv4: String?,
+        forceBypassCooldown: Boolean,
+        tag: String
+    ) {
+        if (autoAuthJob?.isActive == true) return
+        val now = System.currentTimeMillis()
+        if (!forceBypassCooldown && ipv4 != null && ipv4 == lastAutoAttemptIp) {
+            if (now - lastFatalFailTimeMs < FATAL_COOLDOWN_MS) return
+            if (now - lastAutoAttemptTimeMs < AUTO_RETRY_COOLDOWN_MS) return
+        }
+
+        autoAuthJob = scope.launch {
+            val config = store.loadConfig()
+            if (!config.autoGuardEnabled || !config.hasCredentials) return@launch
+
+            lastAutoAttemptIp = ipv4
+            lastAutoAttemptTimeMs = System.currentTimeMillis()
+
+            CampusWidgetProvider.showConnectingState(
+                context = applicationContext,
+                statusText = "自动连接...",
+                pillText = "认证中",
+                detailText = "检测到校园网，自动认证中"
+            )
+            updateForegroundNotification("检测到待认证 Wi-Fi，正在自动连接...")
+
+            val result = engine.login(
+                config = config,
+                sourceTag = "无感自动($tag)",
+                autoMode = true
+            )
+            when (result) {
+                is LoginResult.Success -> {
+                    lastFatalFailTimeMs = 0L
+                    val last = store.loadLastResult()
+                    updateForegroundNotification("已自动联网 · ${last.pillText} · ${last.latencyText}")
+                    showMainToast("校园网已自动连接 · ${last.latencyText}")
+                }
+
+                is LoginResult.AlreadyOnline -> {
+                    lastFatalFailTimeMs = 0L
+                    val last = store.loadLastResult()
+                    updateForegroundNotification("校园网守护中 · 已在线 (${last.latencyText})")
+                }
+
+                is LoginResult.Failed,
+                is LoginResult.UntrustedPortal -> {
+                    lastFatalFailTimeMs = System.currentTimeMillis()
+                    updateForegroundNotification("自动连接暂停 · ${result.shortStatus}")
+                }
+
+                else -> {
+                    updateForegroundNotification("校园网守护中 · ${result.shortStatus}")
+                }
+            }
+        }
+    }
+
+    private fun startScreenTickerIfNeeded() {
+        if (screenTickerJob?.isActive == true) return
+        screenTickerJob = scope.launch {
+            var tickCount = 0
+            var prevRx = TrafficStats.getTotalRxBytes()
+            var prevTx = TrafficStats.getTotalTxBytes()
+            var prevTs = System.currentTimeMillis()
+
+            while (isActive && isScreenInteractive()) {
+                val hasWidget = CampusWidgetProvider.hasAnyWidget(applicationContext)
+                if (!hasWidget && tickCount > 0) {
+                    delay(8_000L)
+                    tickCount++
+                    continue
+                }
+
+                val shouldMeasureLatency = (tickCount % 6 == 0)
+                refreshWidgetWithDelta(
+                    prevRx = prevRx,
+                    prevTx = prevTx,
+                    prevTs = prevTs,
+                    measureLatency = shouldMeasureLatency
+                )
+
+                prevRx = TrafficStats.getTotalRxBytes()
+                prevTx = TrafficStats.getTotalTxBytes()
+                prevTs = System.currentTimeMillis()
+                tickCount++
+                delay(WIDGET_LIVE_REFRESH_MS)
+            }
+        }
+    }
+
+    private fun stopScreenTicker() {
+        screenTickerJob?.cancel()
+        screenTickerJob = null
+    }
+
+    private suspend fun refreshWidgetTelemetryOnce(measureLatency: Boolean) {
+        val rx1 = TrafficStats.getTotalRxBytes()
+        val tx1 = TrafficStats.getTotalTxBytes()
+        val t1 = System.currentTimeMillis()
+        delay(220L)
+        refreshWidgetWithDelta(rx1, tx1, t1, measureLatency)
+    }
+
+    private suspend fun refreshWidgetWithDelta(
+        prevRx: Long,
+        prevTx: Long,
+        prevTs: Long,
+        measureLatency: Boolean
+    ) {
+        if (autoAuthJob?.isActive == true) return
+        val wifi = resolver.findActiveWifi(timeoutMs = 120L)
+        if (wifi == null) {
+            val prev = store.loadLastResult()
+            if (prev.statusLabel != "未连Wi-Fi" || prev.isConnected) {
+                store.updateLastResult(
+                    statusLabel = "未连Wi-Fi",
+                    isConnected = false,
+                    pillText = "去连接",
+                    badgeStyle = WidgetBadgeStyle.NEUTRAL,
+                    speedText = "点击连接或开Wi-Fi",
+                    latencyText = "--"
+                )
+                CampusWidgetProvider.refreshAllWidgets(applicationContext)
+            }
+            return
+        }
+
+        val nowRx = TrafficStats.getTotalRxBytes()
+        val nowTx = TrafficStats.getTotalTxBytes()
+        val dtMs = (System.currentTimeMillis() - prevTs).coerceAtLeast(1L)
+        val unsupported = TrafficStats.UNSUPPORTED.toLong()
+        var rxBps = 0L
+        var txBps = 0L
+        if (prevRx != unsupported && prevTx != unsupported && nowRx != unsupported && nowTx != unsupported) {
+            if (nowRx >= prevRx) rxBps = ((nowRx - prevRx) * 1000L) / dtMs
+            if (nowTx >= prevTx) txBps = ((nowTx - prevTx) * 1000L) / dtMs
+        }
+        val liveSpeed = "↓${resolver.formatCompactRate(rxBps)} ↑${resolver.formatCompactRate(txBps)}"
+        val pill = if (wifi.linkSpeedMbps > 0) "${wifi.linkSpeedMbps}M" else "在线"
+
+        val prev = store.loadLastResult()
+        if (wifi.isValidatedBySystem) {
+            val rtt = if (measureLatency) resolver.measureTcpLatencyMs(wifi.network) else -1
+            val latencyStr = when {
+                rtt > 0 -> "${rtt}ms"
+                prev.isConnected && prev.latencyText.endsWith("ms") -> prev.latencyText
+                else -> "在线"
+            }
+            if (prev.statusLabel != "已连接" ||
+                !prev.isConnected ||
+                prev.pillText != pill ||
+                prev.speedText != liveSpeed ||
+                prev.latencyText != latencyStr
+            ) {
+                store.updateLastResult(
+                    statusLabel = "已连接",
+                    isConnected = true,
+                    pillText = pill,
+                    badgeStyle = WidgetBadgeStyle.OK,
+                    speedText = liveSpeed,
+                    latencyText = latencyStr
+                )
+                CampusWidgetProvider.refreshAllWidgets(applicationContext)
+            }
+        } else {
+            // 系统尚未标记 Validated：定期探测是否实际在线或已掉回门禁需自动重连
+            if (measureLatency) {
+                val status = engine.inspectNetwork(store.loadConfig())
+                if (status.isOnline) {
+                    store.updateLastResult(
+                        statusLabel = "已连接",
+                        isConnected = true,
+                        pillText = status.pillText,
+                        badgeStyle = WidgetBadgeStyle.OK,
+                        speedText = liveSpeed,
+                        latencyText = status.latencyText
+                    )
+                    CampusWidgetProvider.refreshAllWidgets(applicationContext)
+                } else {
+                    store.updateLastResult(
+                        statusLabel = "待认证",
+                        isConnected = false,
+                        pillText = "点此联网",
+                        badgeStyle = WidgetBadgeStyle.WARN,
+                        speedText = resolver.formatMaskedIp(wifi.ipv4),
+                        latencyText = "未放行"
+                    )
+                    CampusWidgetProvider.refreshAllWidgets(applicationContext)
+                    if (store.loadConfig().autoGuardEnabled) {
+                        triggerAutoAuthLocked(wifi.ipv4, forceBypassCooldown = false, tag = "巡检自愈")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopIfOneShot(autoGuardEnabled: Boolean) {
+        if (!autoGuardEnabled) {
+            stopSelf()
+        }
+    }
+
+    private suspend fun showMainToast(message: String) {
+        withContext(Dispatchers.Main) {
+            Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun isScreenInteractive(): Boolean {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        return pm?.isInteractive != false
+    }
+
+    private fun registerWifiCallback() {
+        if (wifiCallbackRegistered) return
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val req = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        try {
+            cm.registerNetworkCallback(req, wifiCallback)
+            wifiCallbackRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterWifiCallback() {
+        if (!wifiCallbackRegistered) return
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        try {
+            cm?.unregisterNetworkCallback(wifiCallback)
+        } catch (_: Exception) {
+        }
+        wifiCallbackRegistered = false
+    }
+
+    private fun registerScreenReceiver() {
+        if (screenReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(screenStateReceiver, filter)
+            }
+            screenReceiverRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterScreenReceiver() {
+        if (!screenReceiverRegistered) return
+        try {
+            unregisterReceiver(screenStateReceiver)
+        } catch (_: Exception) {
+        }
+        screenReceiverRegistered = false
+    }
+
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "校园网无感自动连接守护",
+                NotificationManager.IMPORTANCE_MIN
+            ).apply {
+                description = "用于保持校园网自动连接与桌面小组件网速实时刷新（静默无打扰）"
+                setShowBadge(false)
+                enableVibration(false)
+                setSound(null, null)
+            }
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(contentText: String): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val pi = PendingIntent.getActivity(
+            this,
+            0,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_tile_wifi)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(contentText)
+            .setContentIntent(pi)
+            .setOngoing(true)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .build()
+    }
+
+    private fun startForegroundSafely(text: String?) {
+        val label = text ?: "校园网无感自动守护运行中"
+        val notification = buildNotification(label)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun updateForegroundNotification(text: String) {
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        try {
+            nm.notify(NOTIFICATION_ID, buildNotification(text))
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onDestroy() {
+        stopScreenTicker()
+        unregisterScreenReceiver()
+        unregisterWifiCallback()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        private const val CHANNEL_ID = "campus_guard_silent_v1"
+        private const val NOTIFICATION_ID = 2026
+        private const val WIDGET_LIVE_REFRESH_MS = 3_000L
+        private const val AUTO_RETRY_COOLDOWN_MS = 5_000L
+        private const val FATAL_COOLDOWN_MS = 45_000L
+
+        const val ACTION_ENSURE_GUARD = "com.campus.autologin.ACTION_ENSURE_GUARD"
+        const val ACTION_STOP_GUARD = "com.campus.autologin.ACTION_STOP_GUARD"
+        const val ACTION_TRIGGER_LOGIN = "com.campus.autologin.ACTION_TRIGGER_LOGIN"
+        const val ACTION_REFRESH_WIDGET_NOW = "com.campus.autologin.ACTION_REFRESH_WIDGET_NOW"
+
+        const val EXTRA_SOURCE_TAG = "extra_source_tag"
+        const val EXTRA_SHOW_TOAST = "extra_show_toast"
+        const val EXTRA_CAPTIVE_PORTAL = "extra_captive_portal"
+
+        fun syncGuardState(context: Context) {
+            val appCtx = context.applicationContext
+            val cfg = SecureCredentialStore(appCtx).loadConfig()
+            if (cfg.autoGuardEnabled) {
+                WifiAutoJobService.schedule(appCtx)
+                startActionSafely(appCtx, Intent(appCtx, CampusGuardService::class.java).apply {
+                    action = ACTION_ENSURE_GUARD
+                })
+            } else {
+                WifiAutoJobService.cancel(appCtx)
+                runCatching {
+                    appCtx.stopService(Intent(appCtx, CampusGuardService::class.java))
+                }
+            }
+        }
+
+        fun triggerDirectLogin(
+            context: Context,
+            sourceTag: String,
+            showToast: Boolean = true,
+            captivePortal: CaptivePortal? = null
+        ): Boolean {
+            val appCtx = context.applicationContext
+            val intent = Intent(appCtx, CampusGuardService::class.java).apply {
+                action = ACTION_TRIGGER_LOGIN
+                putExtra(EXTRA_SOURCE_TAG, sourceTag)
+                putExtra(EXTRA_SHOW_TOAST, showToast)
+                if (captivePortal != null) {
+                    putExtra(EXTRA_CAPTIVE_PORTAL, captivePortal)
+                }
+            }
+            return startActionSafely(appCtx, intent)
+        }
+
+        fun requestImmediateWidgetRefresh(context: Context) {
+            val appCtx = context.applicationContext
+            val intent = Intent(appCtx, CampusGuardService::class.java).apply {
+                action = ACTION_REFRESH_WIDGET_NOW
+            }
+            startActionSafely(appCtx, intent)
+        }
+
+        private fun startActionSafely(context: Context, intent: Intent): Boolean {
+            return try {
+                ContextCompat.startForegroundService(context, intent)
+                true
+            } catch (_: Exception) {
+                try {
+                    context.startService(intent)
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            }
+        }
+    }
+}

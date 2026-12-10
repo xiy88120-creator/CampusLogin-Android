@@ -20,7 +20,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -61,11 +61,12 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: CampusLogin Android v3.1.0 (最新构建)
+          name: CampusLogin Android v4.0.0 (最新构建)
           body: |
-            由 GitHub Actions 自动构建的轻量校园网快连安装包（零后台常驻、免解压直装）。
-            - 支持打开即连、下拉状态栏快捷磁贴、2×1 桌面小组件、长按图标极速联网
-            - 支持物理 Wi-Fi 绑定直连（旁路 VPN/流量）、自动缓存真实 MAC、网络全链路体检、多账号快捷切换与电脑端 config.json 导入
+            由 GitHub Actions 自动构建的校园网无感快连安装包（免解压直装，可直接覆盖安装）。
+            - **全自动无感直连**：连入校园网 Wi-Fi 或触发门禁提醒时后台毫秒级自动认证，无需再手动点击
+            - **桌面 2×1 小组件原地直连 & 实时刷新**：点击小组件原地直接连接（零页面跳转、零灰屏弹窗），亮屏自动刷新实时网速与延迟
+            - **极速四重策略秒切引擎**：并发预检 + 会话 Cookie 预热 + 网卡强绑 + 兼容穿透，失败自动换方法，后台异步防闪断自愈
 
             点击下方 **CampusLogin-debug.apk** 即可直接下载安装。
           files: CampusLogin-debug.apk

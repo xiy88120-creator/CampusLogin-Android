@@ -5,6 +5,7 @@ import android.net.Network
 import android.net.Uri
 import com.campus.autologin.data.AppConfig
 import com.campus.autologin.data.AuthStrategyMode
+import com.campus.autologin.data.ConnectionStatsStore
 import com.campus.autologin.data.LogStore
 import com.campus.autologin.data.SecureCredentialStore
 import com.campus.autologin.data.WidgetBadgeStyle
@@ -49,6 +50,11 @@ sealed class LoginResult(val shortStatus: String, val detailMessage: String) {
     data object NoWifi : LoginResult(
         shortStatus = "未连 Wi-Fi",
         detailMessage = "未检测到已连接的物理 Wi-Fi，请打开 Wi-Fi 连接校园网。"
+    )
+
+    data class UntrustedWifi(val ssid: String) : LoginResult(
+        shortStatus = "未受信网络",
+        detailMessage = "当前 Wi-Fi ${ssid.ifBlank { "（名称不可读）" }} 不在受信校园网名单中，已停止自动认证。"
     )
 
     data class UntrustedPortal(val host: String) : LoginResult(
@@ -105,6 +111,7 @@ class CampusLoginEngine(context: Context) {
     private val wifiResolver = WifiNetworkResolver(appContext)
     private val logStore = LogStore(appContext)
     private val credentialStore = SecureCredentialStore(appContext)
+    private val statsStore = ConnectionStatsStore(appContext)
 
     suspend fun inspectNetwork(config: AppConfig = credentialStore.loadConfig()): NetworkStatus =
         withContext(Dispatchers.IO) {
@@ -237,8 +244,8 @@ class CampusLoginEngine(context: Context) {
         }
         lines.add(step5)
         logStore.append("[体检] $step5")
-        val pref = credentialStore.loadPreferredMethod()
-        val step6 = "6. 认证策略：${config.strategyMode.shortTitle}（上次成功：方法${pref.stepIndex}·${pref.shortTitle}）"
+        val pref = statsStore.orderedMethods(wifi.ssid).first()
+        val step6 = "6. 认证策略：${config.strategyMode.shortTitle}（当前 Wi-Fi 学习优选：方法${pref.stepIndex}·${pref.shortTitle}）"
         lines.add(step6)
         logStore.append("[体检] $step6")
         logStore.append("[体检] ===== 诊断结束 =====")
@@ -258,6 +265,13 @@ class CampusLoginEngine(context: Context) {
             val costMs = System.currentTimeMillis() - startSample.timestampMs
 
             val isOk = result is LoginResult.Success || result is LoginResult.AlreadyOnline
+            if (result !is LoginResult.AlreadyOnline &&
+                result !is LoginResult.NoWifi &&
+                result !is LoginResult.MissingCredentials &&
+                result !is LoginResult.UntrustedWifi
+            ) {
+                statsStore.recordLoginResult(success = isOk, costMs = costMs)
+            }
             val wifi = wifiResolver.findActiveWifi(timeoutMs = 150L)
             if (isOk && wifi != null) {
                 val traffic = wifiResolver.finishTrafficAndLatency(
@@ -315,6 +329,12 @@ class CampusLoginEngine(context: Context) {
             logStore.append("[$sourceTag] 未检测到有效物理 Wi-Fi 连接。")
             return LoginResult.NoWifi to -1
         }
+        if (autoMode && config.trustedSsids.isNotEmpty() &&
+            config.trustedSsids.none { it.equals(wifi.ssid, ignoreCase = true) }
+        ) {
+            logStore.append("[安全][$sourceTag] 当前 SSID ${wifi.ssid.ifBlank { "不可读" }} 未受信，已阻止自动认证。")
+            return LoginResult.UntrustedWifi(wifi.ssid) to -1
+        }
 
         val allowedRegex = compileAllowedRegex(config.allowedPortalRegex)
         val vpnHint = if (wifi.isVpnActive) " [已旁路VPN]" else ""
@@ -334,10 +354,9 @@ class CampusLoginEngine(context: Context) {
         )
         var finalLatency = -1
 
-        // 方法队列：AUTO 时优先上次成功方法，再依次切换其余方法；固定模式仅用指定方法
+        // AUTO 按当前 SSID 的历史成功率与成功耗时排序；无记录时回退到默认顺序。
         val methods: List<AuthStrategyMode> = if (config.strategyMode == AuthStrategyMode.AUTO) {
-            val preferred = credentialStore.loadPreferredMethod()
-            listOf(preferred) + AuthStrategyMode.orderedConcreteMethods.filter { it != preferred }
+            statsStore.orderedMethods(wifi.ssid)
         } else {
             listOf(config.strategyMode)
         }
@@ -371,6 +390,8 @@ class CampusLoginEngine(context: Context) {
                     )
                 }
                 logStore.append("[$sourceTag] 尝试方法${method.stepIndex}「${method.shortTitle}」(第${round}轮)...")
+                val methodStartMs = System.currentTimeMillis()
+                statsStore.recordMethodAttempt(wifi.ssid, method)
                 val attemptOutcome = executeSingleAttempt(
                     wifi = currentWifi,
                     config = latestConfig,
@@ -385,6 +406,8 @@ class CampusLoginEngine(context: Context) {
                 finalLatency = attemptOutcome.second
 
                 if (lastResult is LoginResult.Success) {
+                    val methodCostMs = System.currentTimeMillis() - methodStartMs
+                    statsStore.recordMethodSuccess(wifi.ssid, method, methodCostMs)
                     credentialStore.recordWinningMethod(method, System.currentTimeMillis() - startMs)
                     winningMethod = method
                     break@outer
@@ -396,6 +419,11 @@ class CampusLoginEngine(context: Context) {
                 if (probeLatency > 0) {
                     finalLatency = probeLatency
                     refreshAndroidConnectivity(currentWifi.network)
+                    statsStore.recordMethodSuccess(
+                        wifi.ssid,
+                        method,
+                        System.currentTimeMillis() - methodStartMs
+                    )
                     credentialStore.recordWinningMethod(method, System.currentTimeMillis() - startMs)
                     logStore.append("[$sourceTag] 【成功】探活确认已放行（方法${method.stepIndex}）。")
                     lastResult = LoginResult.Success

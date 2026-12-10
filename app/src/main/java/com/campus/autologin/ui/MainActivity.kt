@@ -12,12 +12,17 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.text.InputType
 import android.view.View
+import android.widget.EditText
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.ColorRes
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -30,6 +35,8 @@ import com.campus.autologin.core.LoginResult
 import com.campus.autologin.core.NetworkStatus
 import com.campus.autologin.data.AppConfig
 import com.campus.autologin.data.AuthStrategyMode
+import com.campus.autologin.data.ConfigBackupManager
+import com.campus.autologin.data.ConnectionStatsStore
 import com.campus.autologin.data.LogStore
 import com.campus.autologin.data.SecureCredentialStore
 import com.campus.autologin.data.WidgetBadgeStyle
@@ -40,7 +47,12 @@ import com.campus.autologin.tile.CampusLoginTileService
 import com.campus.autologin.widget.CampusWidgetProvider
 import com.google.android.material.chip.Chip
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * 分层界面主 Activity：
@@ -56,14 +68,35 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var credentialStore: SecureCredentialStore
+    private val statsStore: ConnectionStatsStore by lazy { ConnectionStatsStore(applicationContext) }
     private lateinit var logStore: LogStore
     private lateinit var loginEngine: CampusLoginEngine
 
     private var currentConfig: AppConfig = AppConfig()
+    private var pendingBackupPassword = ""
+    private val exportBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null && pendingBackupPassword.isNotEmpty()) writeEncryptedBackup(uri)
+    }
+    private val importBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) showBackupPasswordDialog(exporting = false, uri = uri)
+    }
     private var isBusy = false
     private var autoLoginConsumedThisSession = false
     private var currentPage = Page.HOME
     private var primaryAction = PrimaryAction.AUTHENTICATE
+    private val foregroundRefreshHandler = Handler(Looper.getMainLooper())
+    private val foregroundRefreshRunnable = object : Runnable {
+        override fun run() {
+            if (!isBusy && currentPage == Page.HOME) {
+                runNetworkCheck(silent = true, triggerAutoLoginIfNeeded = false)
+            }
+            foregroundRefreshHandler.postDelayed(this, FOREGROUND_REFRESH_INTERVAL_MS)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -89,6 +122,7 @@ class MainActivity : AppCompatActivity() {
         refreshBatteryOptButton()
         refreshSavedAccountChips()
         refreshLogsView()
+        refreshQualityStats()
         showPage(Page.HOME)
         if (!currentConfig.hasCredentials) setPrimaryAction(PrimaryAction.EDIT_ACCOUNT)
     }
@@ -101,6 +135,7 @@ class MainActivity : AppCompatActivity() {
         refreshSavedAccountChips()
         refreshAccountSubtitle()
         refreshLogsView()
+        refreshQualityStats()
         refreshBatteryOptButton()
         if (!isBusy) {
             val allowAutoLogin = !autoLoginConsumedThisSession &&
@@ -108,6 +143,13 @@ class MainActivity : AppCompatActivity() {
                 currentConfig.hasCredentials
             runNetworkCheck(silent = true, triggerAutoLoginIfNeeded = allowAutoLogin)
         }
+        foregroundRefreshHandler.removeCallbacks(foregroundRefreshRunnable)
+        foregroundRefreshHandler.postDelayed(foregroundRefreshRunnable, FOREGROUND_REFRESH_INTERVAL_MS)
+    }
+
+    override fun onPause() {
+        foregroundRefreshHandler.removeCallbacks(foregroundRefreshRunnable)
+        super.onPause()
     }
 
     // ==================== 页面与导航 ====================
@@ -167,6 +209,10 @@ class MainActivity : AppCompatActivity() {
         }
         target.scrollTo(0, 0)
         if (page == Page.ACCOUNT) refreshAccountSubtitle()
+        if (page == Page.TOOLS) {
+            refreshQualityStats()
+            refreshLogsView()
+        }
         if (page == Page.ADVANCED) fillAdvancedFields()
     }
 
@@ -245,6 +291,7 @@ class MainActivity : AppCompatActivity() {
         binding.etAdvHost.setText(currentConfig.defaultPortalHost)
         binding.etAdvPort.setText(currentConfig.defaultPortalPort.toString())
         binding.etAdvMac.setText(currentConfig.fallbackMac)
+        binding.etTrustedSsids.setText(currentConfig.trustedSsids.joinToString("，"))
     }
 
     // ==================== 连接方法列表 ====================
@@ -400,6 +447,16 @@ class MainActivity : AppCompatActivity() {
         binding.btnAdvReset.setOnClickListener { resetAdvancedSettings() }
 
         binding.btnImportConfig.setOnClickListener { importDesktopConfig() }
+        binding.btnExportBackup.setOnClickListener {
+            if (!currentConfig.hasCredentials) {
+                showToast("请先保存上网账号，再导出备份")
+            } else {
+                showBackupPasswordDialog(exporting = true)
+            }
+        }
+        binding.btnImportEncryptedBackup.setOnClickListener {
+            importBackupLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+        }
 
         binding.btnCopyLogs.setOnClickListener {
             val text = logStore.getFormattedText()
@@ -408,8 +465,8 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("CampusLoginLogs", text))
-            showToast("已复制运行日志")
+            clipboard.setPrimaryClip(ClipData.newPlainText("CampusLoginLogs", redactSensitiveLogs(text)))
+            showToast("已复制脱敏日志（账号、IP、MAC 已隐藏）")
         }
 
         binding.btnClearLogs.setOnClickListener {
@@ -438,15 +495,31 @@ class MainActivity : AppCompatActivity() {
             ?.takeIf { it in 1..65535 }
             ?: AppConfig.DEFAULT_PORTAL_PORT
         val mac = binding.etAdvMac.text?.toString()?.trim().orEmpty()
+        val trustedSsids = binding.etTrustedSsids.text?.toString().orEmpty()
+            .split(Regex("[,，\\n]"))
+            .map { it.trim().removeSurrounding("\"") }
+            .filter { it.isNotEmpty() }
+            .toSet()
 
         currentConfig = collectConfigFromUi().copy(
             allowedPortalRegex = regexStr.ifEmpty { AppConfig.DEFAULT_ALLOWED_PORTAL_REGEX },
             defaultPortalHost = host,
             defaultPortalPort = port,
-            fallbackMac = mac
+            fallbackMac = mac,
+            trustedSsids = trustedSsids
         )
         credentialStore.saveConfig(currentConfig, rememberAccount = currentConfig.hasCredentials)
-        logStore.append("[配置] 高级网关参数已保存 ($host:$port)。")
+        if (trustedSsids.isNotEmpty() && ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.ACCESS_FINE_LOCATION
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(
+                arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION),
+                REQUEST_LOCATION_FOR_SSID
+            )
+        }
+        logStore.append("[配置] 高级网关参数已保存 ($host:$port)，受信 SSID ${trustedSsids.size} 个。")
         refreshLogsView()
         fillAdvancedFields()
         refreshAccountSubtitle()
@@ -459,6 +532,7 @@ class MainActivity : AppCompatActivity() {
             defaultPortalHost = AppConfig.DEFAULT_PORTAL_HOST,
             defaultPortalPort = AppConfig.DEFAULT_PORTAL_PORT,
             fallbackMac = "",
+            trustedSsids = emptySet(),
             cachedWlanAcName = AppConfig.DEFAULT_WLAN_AC_NAME,
             cachedNasIp = AppConfig.DEFAULT_NAS_IP
         )
@@ -492,6 +566,96 @@ class MainActivity : AppCompatActivity() {
             )
         } catch (_: Exception) {
             showToast("剪贴板内容不是有效的 config.json")
+        }
+    }
+
+    private fun showBackupPasswordDialog(exporting: Boolean, uri: Uri? = null) {
+        val input = EditText(this).apply {
+            hint = "至少 6 位备份密码"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            isSingleLine = true
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(if (exporting) "设置备份密码" else "输入备份密码")
+            .setMessage(if (exporting) "密码只用于加密备份，不会上传或另行保存。" else "将使用此密码解密并恢复账号、策略及网关配置。")
+            .setView(input)
+            .setNegativeButton("取消", null)
+            .setPositiveButton(if (exporting) "选择保存位置" else "开始恢复") { _, _ ->
+                val password = input.text?.toString().orEmpty()
+                if (exporting) {
+                    if (password.length < 6) {
+                        showToast("备份密码至少需要 6 位")
+                    } else {
+                        pendingBackupPassword = password
+                        exportBackupLauncher.launch("campus-login-backup.json")
+                    }
+                } else if (uri != null) {
+                    readEncryptedBackup(uri, password)
+                }
+            }
+            .show()
+    }
+
+    private fun writeEncryptedBackup(uri: Uri) {
+        val password = pendingBackupPassword
+        pendingBackupPassword = ""
+        lifecycleScope.launch {
+            try {
+                val encrypted = withContext(Dispatchers.IO) {
+                    ConfigBackupManager.encrypt(credentialStore.loadConfig(), password)
+                }
+                contentResolver.openOutputStream(uri, "w")?.bufferedWriter()?.use { it.write(encrypted) }
+                    ?: throw IllegalStateException("无法写入所选文件")
+                showToast("加密备份已保存，请妥善保管备份密码")
+            } catch (error: Exception) {
+                showToast("备份失败：${error.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    private fun readEncryptedBackup(uri: Uri, password: String) {
+        lifecycleScope.launch {
+            try {
+                val imported = withContext(Dispatchers.IO) {
+                    val raw = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        ?: throw IllegalArgumentException("无法读取所选文件")
+                    ConfigBackupManager.decrypt(raw, password)
+                }
+                credentialStore.saveConfig(imported, rememberAccount = imported.hasCredentials)
+                currentConfig = imported
+                loadSavedConfigToUi()
+                fillAdvancedFields()
+                refreshSavedAccountChips()
+                refreshAccountSubtitle()
+                refreshQualityStats()
+                CampusGuardService.syncGuardState(this@MainActivity)
+                showToast("加密备份恢复成功")
+            } catch (error: Exception) {
+                showToast(error.message ?: "备份恢复失败")
+            }
+        }
+    }
+
+    private fun refreshQualityStats() {
+        val stats = statsStore.snapshot()
+        if (stats.totalAttempts == 0) {
+            binding.tvQualityStats.setText(R.string.quality_empty)
+            return
+        }
+        binding.tvQualityStats.text = buildString {
+            append("今日认证 ").append(stats.todayAttempts).append(" 次 · 成功率 ")
+                .append(stats.todaySuccessRate).append("%\n")
+            append("累计 ").append(stats.totalAttempts).append(" 次 · 总成功率 ")
+                .append(stats.totalSuccessRate).append("%")
+            if (stats.averageSuccessCostMs > 0L) {
+                append("\n平均成功耗时 ")
+                append(String.format(Locale.getDefault(), "%.1f", stats.averageSuccessCostMs / 1000.0))
+                append(" 秒")
+            }
+            stats.mostUsedMethod?.let {
+                append("\n最常用策略：").append(it.shortTitle)
+            }
+            append("\n已学习 Wi-Fi：").append(stats.trackedNetworks).append(" 个（数据仅在本机）")
         }
     }
 
@@ -665,7 +829,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun runNetworkCheck(silent: Boolean, triggerAutoLoginIfNeeded: Boolean) {
-        setBusy(true, badgeText = "检测中", detail = "正在通过物理 Wi-Fi 网卡检测连通性...")
+        if (silent) isBusy = true else setBusy(
+            true,
+            badgeText = "检测中",
+            detail = "正在通过物理 Wi-Fi 网卡检测连通性..."
+        )
         lifecycleScope.launch {
             var shouldTriggerAutoLogin = false
             try {
@@ -760,7 +928,7 @@ class MainActivity : AppCompatActivity() {
                     refreshLogsView()
                 }
             } finally {
-                setBusy(false)
+                if (silent) isBusy = false else setBusy(false)
             }
 
             if (shouldTriggerAutoLogin) {
@@ -819,6 +987,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 fillAdvancedFields()
                 refreshLogsView()
+                refreshQualityStats()
             } finally {
                 setBusy(false)
             }
@@ -849,12 +1018,16 @@ class MainActivity : AppCompatActivity() {
         binding.btnDiagnose.isEnabled = !busy
         binding.progressBar.visibility = if (busy) View.VISIBLE else View.GONE
         if (busy && badgeText != null) {
+            binding.btnLogin.text = if (badgeText == "认证中") "正在认证…" else "正在检测…"
             applyStatus(
                 badge = badgeText,
                 bgRes = R.color.status_neutral_bg,
                 fgRes = R.color.status_neutral_fg,
-                detail = detail.orEmpty()
+                detail = detail.orEmpty(),
+                updateAction = false
             )
+        } else if (!busy) {
+            setPrimaryAction(primaryAction)
         }
     }
 
@@ -862,19 +1035,30 @@ class MainActivity : AppCompatActivity() {
         badge: String,
         @ColorRes bgRes: Int,
         @ColorRes fgRes: Int,
-        detail: String
+        detail: String,
+        updateAction: Boolean = true
     ) {
         binding.tvHeroTitle.text = badge
         binding.tvHeroTitle.setTextColor(ContextCompat.getColor(this, fgRes))
         binding.tvStatusDetail.text = detail
-        val nextAction = when {
-            bgRes == R.color.status_online_bg -> PrimaryAction.CHECK_NETWORK
-            badge == "未连接 Wi-Fi" || badge == "未连 Wi-Fi" -> PrimaryAction.OPEN_WIFI
-            badge == "未配置" || (bgRes == R.color.status_pending_bg && !currentConfig.hasCredentials) ->
-                PrimaryAction.EDIT_ACCOUNT
-            else -> PrimaryAction.AUTHENTICATE
+        if (updateAction) {
+            val nextAction = when {
+                bgRes == R.color.status_online_bg -> PrimaryAction.CHECK_NETWORK
+                badge == "未连接 Wi-Fi" || badge == "未连 Wi-Fi" -> PrimaryAction.OPEN_WIFI
+                badge == "未配置" || (bgRes == R.color.status_pending_bg && !currentConfig.hasCredentials) ->
+                    PrimaryAction.EDIT_ACCOUNT
+                else -> PrimaryAction.AUTHENTICATE
+            }
+            setPrimaryAction(nextAction)
+            val online = bgRes == R.color.status_online_bg
+            binding.btnCheck.visibility = if (online) View.GONE else View.VISIBLE
+            binding.actionButtonGap.visibility = if (online) View.GONE else View.VISIBLE
+            binding.tvStatusUpdatedAt.text = getString(
+                R.string.status_updated_at,
+                SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+            )
+            binding.tvStatusUpdatedAt.visibility = View.VISIBLE
         }
-        setPrimaryAction(nextAction)
         binding.ivStatusIcon.setImageResource(
             if (bgRes == R.color.status_online_bg) R.drawable.ic_widget_wifi_on else R.drawable.ic_widget_wifi_off
         )
@@ -892,6 +1076,23 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun redactSensitiveLogs(raw: String): String {
+        var text = raw
+        val accounts = (credentialStore.loadSavedAccounts().map { it.username } + currentConfig.username)
+            .filter { it.length >= 3 }
+            .distinct()
+        accounts.forEach { account -> text = text.replace(account, maskAccount(account)) }
+        text = Regex("\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b").replace(text) { match ->
+            val parts = match.value.split('.')
+            "${parts[0]}.${parts[1]}.*.*"
+        }
+        return Regex("(?i)\\b[0-9a-f]{2}([:-][0-9a-f]{2}){5}\\b").replace(text) { match ->
+            val separator = if (match.value.contains(':')) ':' else '-'
+            val parts = match.value.split(separator)
+            listOf(parts[0], parts[1], "**", "**", parts[4], parts[5]).joinToString(separator.toString())
+        }
+    }
+
     private fun refreshLogsView() {
         val text = logStore.getFormattedText()
         binding.tvLogs.text = if (text.isBlank()) getString(R.string.logs_empty) else text
@@ -899,5 +1100,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun showToast(msg: String) {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    companion object {
+        private const val FOREGROUND_REFRESH_INTERVAL_MS = 5_000L
+        private const val REQUEST_LOCATION_FOR_SSID = 72
     }
 }

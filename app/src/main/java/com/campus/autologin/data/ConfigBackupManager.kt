@@ -1,0 +1,119 @@
+package com.campus.autologin.data
+
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.GeneralSecurityException
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+
+/** 使用用户密码派生密钥的本地配置备份；明文账号和密码不会写出到备份文件。 */
+object ConfigBackupManager {
+    private const val FORMAT = "campus-login-encrypted-backup"
+    private const val VERSION = 1
+    private const val ITERATIONS = 120_000
+
+    fun encrypt(config: AppConfig, password: String): String {
+        require(password.length >= 6) { "备份密码至少需要 6 位" }
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, deriveKey(password, salt), GCMParameterSpec(128, iv))
+        val encrypted = cipher.doFinal(configToJson(config).toString().toByteArray(Charsets.UTF_8))
+        return JSONObject()
+            .put("format", FORMAT)
+            .put("version", VERSION)
+            .put("kdf", "PBKDF2WithHmacSHA256")
+            .put("iterations", ITERATIONS)
+            .put("cipher", "AES-256-GCM")
+            .put("salt", encode(salt))
+            .put("iv", encode(iv))
+            .put("payload", encode(encrypted))
+            .toString(2)
+    }
+
+    fun decrypt(raw: String, password: String): AppConfig {
+        val root = runCatching { JSONObject(raw) }.getOrElse {
+            throw IllegalArgumentException("不是有效的备份文件", it)
+        }
+        if (root.optString("format") != FORMAT || root.optInt("version") != VERSION) {
+            throw IllegalArgumentException("备份文件格式或版本不受支持")
+        }
+        return try {
+            val iterations = root.optInt("iterations", ITERATIONS).coerceIn(10_000, 1_000_000)
+            val salt = decode(root.getString("salt"))
+            val iv = decode(root.getString("iv"))
+            val encrypted = decode(root.getString("payload"))
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.DECRYPT_MODE,
+                deriveKey(password, salt, iterations),
+                GCMParameterSpec(128, iv)
+            )
+            val plain = cipher.doFinal(encrypted).toString(Charsets.UTF_8)
+            configFromJson(JSONObject(plain))
+        } catch (error: GeneralSecurityException) {
+            throw IllegalArgumentException("备份密码错误或文件已损坏", error)
+        } catch (error: org.json.JSONException) {
+            throw IllegalArgumentException("备份内容不完整或已损坏", error)
+        }
+    }
+
+    private fun deriveKey(password: String, salt: ByteArray, iterations: Int = ITERATIONS): SecretKeySpec {
+        val spec = PBEKeySpec(password.toCharArray(), salt, iterations, 256)
+        return try {
+            val bytes = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+            SecretKeySpec(bytes, "AES")
+        } finally {
+            spec.clearPassword()
+        }
+    }
+
+    private fun configToJson(config: AppConfig): JSONObject = JSONObject()
+        .put("username", config.username)
+        .put("password", config.password)
+        .put("allowedPortalRegex", config.allowedPortalRegex)
+        .put("defaultPortalHost", config.defaultPortalHost)
+        .put("defaultPortalPort", config.defaultPortalPort)
+        .put("fallbackMac", config.fallbackMac)
+        .put("cachedWlanAcName", config.cachedWlanAcName)
+        .put("cachedNasIp", config.cachedNasIp)
+        .put("autoLoginOnOpen", config.autoLoginOnOpen)
+        .put("autoGuardEnabled", config.autoGuardEnabled)
+        .put("strategyMode", config.strategyMode.id)
+        .put("trustedSsids", JSONArray(config.trustedSsids.toList()))
+
+    private fun configFromJson(json: JSONObject): AppConfig {
+        val trusted = json.optJSONArray("trustedSsids")?.let { array ->
+            buildSet {
+                for (index in 0 until array.length()) {
+                    array.optString(index).trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+                }
+            }
+        }.orEmpty()
+        return AppConfig(
+            username = json.optString("username"),
+            password = json.optString("password"),
+            allowedPortalRegex = json.optString(
+                "allowedPortalRegex",
+                AppConfig.DEFAULT_ALLOWED_PORTAL_REGEX
+            ),
+            defaultPortalHost = json.optString("defaultPortalHost", AppConfig.DEFAULT_PORTAL_HOST),
+            defaultPortalPort = json.optInt("defaultPortalPort", AppConfig.DEFAULT_PORTAL_PORT),
+            fallbackMac = json.optString("fallbackMac"),
+            cachedWlanAcName = json.optString("cachedWlanAcName", AppConfig.DEFAULT_WLAN_AC_NAME),
+            cachedNasIp = json.optString("cachedNasIp", AppConfig.DEFAULT_NAS_IP),
+            autoLoginOnOpen = json.optBoolean("autoLoginOnOpen", true),
+            autoGuardEnabled = json.optBoolean("autoGuardEnabled", true),
+            strategyMode = AuthStrategyMode.fromId(json.optString("strategyMode")),
+            trustedSsids = trusted
+        )
+    }
+
+    private fun encode(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.NO_WRAP)
+    private fun decode(text: String): ByteArray = Base64.decode(text, Base64.NO_WRAP)
+}

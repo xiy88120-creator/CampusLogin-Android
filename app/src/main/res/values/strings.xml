@@ -45,6 +45,8 @@
     <string name="hint_default_host">默认认证服务器 IP</string>
     <string name="hint_default_port">默认认证端口</string>
     <string name="hint_fallback_mac">备用 MAC（留空将在认证时自动学习缓存）</string>
+    <string name="hint_trusted_ssids">受信校园网 Wi-Fi 名称（可选）</string>
+    <string name="trusted_ssids_summary">多个名称用逗号分隔。留空表示不限制；填写后仅这些 Wi-Fi 会自动认证，手动认证不受影响。读取名称需系统定位权限。</string>
     <string name="btn_import_desktop_json">从剪贴板导入电脑端 config.json</string>
     <string name="btn_confirm">确定</string>
     <string name="btn_cancel">取消</string>
@@ -61,6 +63,7 @@
     <string name="nav_advanced_subtitle">防钓鱼白名单 · 缓存 MAC · 导入 config.json</string>
 
     <string name="status_detecting">正在检测…</string>
+    <string name="status_updated_at">更新于 %1$s</string>
     <string name="status_detail_idle">点击下方按钮立即检测并认证校园网。</string>
     <string name="metric_rate">协商速率</string>
     <string name="metric_latency">外网延迟</string>
@@ -69,6 +72,11 @@
     <string name="section_credentials">校园网凭据</string>
     <string name="section_strategy">连接方法选择</string>
     <string name="section_shortcut">桌面与后台工具</string>
+    <string name="section_quality_backup">连接质量与安全备份</string>
+    <string name="quality_empty">暂无认证统计，完成一次认证后会在这里显示。</string>
+    <string name="backup_desc">统计数据仅保存在本机。备份文件使用你设置的密码进行 AES-256-GCM 加密，恢复时需要同一密码。</string>
+    <string name="btn_export_backup">导出加密备份</string>
+    <string name="btn_import_backup">恢复加密备份</string>
     <string name="section_diagnostics">全链路网络体检</string>
     <string name="section_learned_params">自动学习缓存参数</string>
     <string name="badge_keystore">Keystore 加密已存</string>

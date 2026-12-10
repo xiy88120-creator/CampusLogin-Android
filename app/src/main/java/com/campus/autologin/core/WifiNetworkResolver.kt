@@ -65,6 +65,7 @@ data class WifiRadioMetrics(
 
 data class WifiNetworkInfo(
     val network: Network,
+    val ssid: String,
     val ipv4: String,
     val gateway: String?,
     val dnsServers: List<String>,
@@ -363,6 +364,7 @@ class WifiNetworkResolver(context: Context) {
 
         return WifiNetworkInfo(
             network = network,
+            ssid = resolveSsid(caps),
             ipv4 = ipv4,
             gateway = gateway,
             dnsServers = dnsServers,
@@ -371,6 +373,20 @@ class WifiNetworkResolver(context: Context) {
             linkSpeedMbps = radioMetrics.linkSpeedMbps,
             radioMetrics = radioMetrics
         )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolveSsid(caps: NetworkCapabilities?): String {
+        val transportInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            caps?.transportInfo as? WifiInfo
+        } else null
+        val legacyInfo = runCatching {
+            (appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)?.connectionInfo
+        }.getOrNull()
+        val raw = transportInfo?.ssid?.takeIf { it.isNotBlank() }
+            ?: legacyInfo?.ssid?.takeIf { it.isNotBlank() }
+            ?: return ""
+        return raw.removeSurrounding("\"").takeUnless { it.equals("<unknown ssid>", ignoreCase = true) }.orEmpty()
     }
 
     @Suppress("DEPRECATION")

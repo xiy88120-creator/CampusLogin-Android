@@ -50,6 +50,10 @@ class SecureCredentialStore(context: Context) {
         val autoLoginOnOpen = prefs.getBoolean(KEY_AUTO_LOGIN_ON_OPEN, true)
         val autoGuardEnabled = prefs.getBoolean(KEY_AUTO_GUARD_ENABLED, true)
         val strategyMode = AuthStrategyMode.fromId(prefs.getString(KEY_STRATEGY_MODE, null))
+        val trustedSsids = prefs.getStringSet(KEY_TRUSTED_SSIDS, emptySet()).orEmpty()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
 
         return AppConfig(
             username = username,
@@ -62,7 +66,8 @@ class SecureCredentialStore(context: Context) {
             cachedNasIp = nasIp,
             autoLoginOnOpen = autoLoginOnOpen,
             autoGuardEnabled = autoGuardEnabled,
-            strategyMode = strategyMode
+            strategyMode = strategyMode,
+            trustedSsids = trustedSsids
         )
     }
 
@@ -98,6 +103,7 @@ class SecureCredentialStore(context: Context) {
             .putBoolean(KEY_AUTO_LOGIN_ON_OPEN, config.autoLoginOnOpen)
             .putBoolean(KEY_AUTO_GUARD_ENABLED, config.autoGuardEnabled)
             .putString(KEY_STRATEGY_MODE, config.strategyMode.id)
+            .putStringSet(KEY_TRUSTED_SSIDS, config.trustedSsids.map { it.trim() }.filter { it.isNotEmpty() }.toSet())
             .apply()
 
         if (rememberAccount && cleanUser.isNotEmpty() && cleanPass.isNotEmpty()) {
@@ -359,6 +365,7 @@ class SecureCredentialStore(context: Context) {
         private const val KEY_AUTO_LOGIN_ON_OPEN = "auto_login_on_open"
         private const val KEY_AUTO_GUARD_ENABLED = "auto_guard_enabled"
         private const val KEY_STRATEGY_MODE = "strategy_mode"
+        private const val KEY_TRUSTED_SSIDS = "trusted_ssids"
         private const val KEY_LAST_SUCCESS_METHOD = "last_success_method"
         private const val KEY_LAST_COST_MS = "last_cost_ms"
         private const val KEY_LAST_STATUS_LABEL = "last_status_label"

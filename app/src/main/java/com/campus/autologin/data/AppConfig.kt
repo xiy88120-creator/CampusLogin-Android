@@ -59,7 +59,8 @@ data class AppConfig(
     val cachedNasIp: String = DEFAULT_NAS_IP,
     val autoLoginOnOpen: Boolean = true,
     val autoGuardEnabled: Boolean = true,
-    val strategyMode: AuthStrategyMode = AuthStrategyMode.AUTO
+    val strategyMode: AuthStrategyMode = AuthStrategyMode.AUTO,
+    val trustedSsids: Set<String> = emptySet()
 ) {
     val hasCredentials: Boolean
         get() = username.isNotBlank() && password.isNotBlank()

@@ -74,6 +74,9 @@ class CampusGuardService : Service() {
     private var lastFatalFailTimeMs: Long = 0L
 
     @Volatile
+    private var consecutiveFatalFailures: Int = 0
+
+    @Volatile
     private var lastCaptiveFlag: Boolean = false
 
     private val wifiCallback = object : ConnectivityManager.NetworkCallback() {
@@ -354,13 +357,16 @@ class CampusGuardService : Service() {
             when (result) {
                 is LoginResult.Success -> {
                     lastFatalFailTimeMs = 0L
+                    consecutiveFatalFailures = 0
+                    getSystemService(NotificationManager::class.java)?.cancel(ALERT_NOTIFICATION_ID)
                     val last = store.loadLastResult()
                     updateForegroundNotification("已自动联网 · ${last.pillText} · ${last.latencyText}")
-                    showMainToast("校园网已自动连接 · ${last.latencyText}")
                 }
 
                 is LoginResult.AlreadyOnline -> {
                     lastFatalFailTimeMs = 0L
+                    consecutiveFatalFailures = 0
+                    getSystemService(NotificationManager::class.java)?.cancel(ALERT_NOTIFICATION_ID)
                     val last = store.loadLastResult()
                     updateForegroundNotification("校园网守护中 · 已在线 (${last.latencyText})")
                 }
@@ -368,7 +374,9 @@ class CampusGuardService : Service() {
                 is LoginResult.Failed,
                 is LoginResult.UntrustedPortal -> {
                     lastFatalFailTimeMs = System.currentTimeMillis()
+                    consecutiveFatalFailures++
                     updateForegroundNotification("自动连接暂停 · ${result.shortStatus}")
+                    if (consecutiveFatalFailures >= 2) notifyRepeatedFailure(result.shortStatus)
                 }
 
                 is LoginResult.PortalNotReady,
@@ -636,6 +644,27 @@ class CampusGuardService : Service() {
         screenReceiverRegistered = false
     }
 
+    private fun notifyRepeatedFailure(reason: String) {
+        val contentIntent = PendingIntent.getActivity(
+            this,
+            23,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_wifi)
+            .setContentTitle("校园网连续认证失败")
+            .setContentText("$reason，请打开应用检查账号或网络")
+            .setContentIntent(contentIntent)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .build()
+        runCatching {
+            getSystemService(NotificationManager::class.java)
+                ?.notify(ALERT_NOTIFICATION_ID, notification)
+        }
+    }
+
     private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java) ?: return
@@ -650,6 +679,13 @@ class CampusGuardService : Service() {
                 setSound(null, null)
             }
             nm.createNotificationChannel(channel)
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    ALERT_CHANNEL_ID,
+                    "校园网异常提醒",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                )
+            )
         }
     }
 
@@ -724,7 +760,9 @@ class CampusGuardService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "campus_guard_silent_v1"
+        private const val ALERT_CHANNEL_ID = "campus_guard_alerts_v1"
         private const val NOTIFICATION_ID = 2026
+        private const val ALERT_NOTIFICATION_ID = 2027
         private const val WIDGET_LIVE_REFRESH_MS = 3_000L
         private const val AUTO_RETRY_COOLDOWN_MS = 5_000L
         private const val FATAL_COOLDOWN_MS = 45_000L

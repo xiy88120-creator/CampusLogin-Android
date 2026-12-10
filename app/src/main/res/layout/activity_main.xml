@@ -185,13 +185,16 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="3dp"
-                                android:ellipsize="end"
                                 android:gravity="center"
                                 android:maxLines="1"
                                 android:text="--"
                                 android:textColor="@color/text_primary"
                                 android:textSize="13sp"
-                                android:textStyle="bold" />
+                                android:textStyle="bold"
+                                app:autoSizeMaxTextSize="13sp"
+                                app:autoSizeMinTextSize="10sp"
+                                app:autoSizeStepGranularity="1sp"
+                                app:autoSizeTextType="uniform" />
                         </LinearLayout>
                     </LinearLayout>
 

@@ -831,6 +831,9 @@ class MainActivity : AppCompatActivity() {
         binding.tvHeroTitle.text = badge
         binding.tvHeroTitle.setTextColor(ContextCompat.getColor(this, fgRes))
         binding.tvStatusDetail.text = detail
+        binding.btnLogin.setText(
+            if (bgRes == R.color.status_online_bg) R.string.btn_reauth_now else R.string.btn_login_now
+        )
         binding.ivStatusIcon.setImageResource(
             if (bgRes == R.color.status_online_bg) R.drawable.ic_widget_wifi_on else R.drawable.ic_widget_wifi_off
         )

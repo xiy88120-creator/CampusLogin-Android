@@ -13,6 +13,7 @@
     <string name="subtitle_app">无感自动直连 · 四重策略秒切 · 实时小组件</string>
     <string name="btn_diagnose">网络体检</string>
     <string name="btn_login_now">一键认证联网</string>
+    <string name="btn_reauth_now">重新认证联网</string>
     <string name="btn_check_status">刷新状态</string>
     <string name="btn_wifi_panel">开关 / 重连 Wi-Fi（刷新租约）</string>
     <string name="switch_auto_guard">连上校园网自动无感连接（免手动 · 小组件实时刷新）</string>

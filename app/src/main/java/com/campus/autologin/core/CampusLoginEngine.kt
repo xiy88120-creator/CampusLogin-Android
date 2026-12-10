@@ -329,14 +329,17 @@ class CampusLoginEngine(context: Context) {
             logStore.append("[$sourceTag] 未检测到有效物理 Wi-Fi 连接。")
             return LoginResult.NoWifi to -1
         }
-        if (autoMode && config.trustedSsids.isNotEmpty() &&
+        val allowedRegex = compileAllowedRegex(config.allowedPortalRegex)
+        val hasTrustedFilter = autoMode && config.trustedSsids.isNotEmpty()
+        val ssidExplicitlyUntrusted = hasTrustedFilter &&
+            wifi.ssid.isNotBlank() &&
             config.trustedSsids.none { it.equals(wifi.ssid, ignoreCase = true) }
-        ) {
-            logStore.append("[安全][$sourceTag] 当前 SSID ${wifi.ssid.ifBlank { "不可读" }} 未受信，已阻止自动认证。")
+        if (ssidExplicitlyUntrusted) {
+            logStore.append("[安全][$sourceTag] 当前 SSID ${wifi.ssid} 不在受信名单，已阻止自动认证。")
             return LoginResult.UntrustedWifi(wifi.ssid) to -1
         }
+        val needPortalWhitelistFallback = hasTrustedFilter && wifi.ssid.isBlank()
 
-        val allowedRegex = compileAllowedRegex(config.allowedPortalRegex)
         val vpnHint = if (wifi.isVpnActive) " [已旁路VPN]" else ""
         logStore.append("[$sourceTag] 开始检测 Wi-Fi (${wifi.ipv4})$vpnHint 联网状态...")
 
@@ -347,6 +350,14 @@ class CampusLoginEngine(context: Context) {
             return LoginResult.AlreadyOnline to preCheck.latencyMs
         }
         val prefetchedRedirect = (preCheck as? FastPreCheck.Captive)?.redirectUrl
+        if (needPortalWhitelistFallback) {
+            val redirectHost = prefetchedRedirect?.let { runCatching { Uri.parse(it).host }.getOrNull() }.orEmpty()
+            if (redirectHost.isBlank() || !allowedRegex.matches(redirectHost)) {
+                logStore.append("[安全][$sourceTag] 后台无法读取 SSID 且未命中白名单校园网网关，已阻止自动认证。")
+                return LoginResult.UntrustedWifi("") to -1
+            }
+            logStore.append("[安全][$sourceTag] 后台无法读取 SSID，已通过白名单网关 $redirectHost 验真放行。")
+        }
 
         var lastResult: LoginResult = LoginResult.PortalNotReady(
             config.defaultPortalHost,
@@ -630,7 +641,7 @@ class CampusLoginEngine(context: Context) {
         }
 
         val prewarmCookies = if (method == AuthStrategyMode.SESSION_PREWARM) {
-            prewarmPortalSession(wifi.network, redirectUrl)
+            prewarmPortalSession(wifi.network, redirectUrl, allowedRegex)
         } else {
             ""
         }
@@ -1038,8 +1049,8 @@ class CampusLoginEngine(context: Context) {
         }
     }
 
-    /** 方法二：先 GET 认证页（跟随最多 3 跳）并收集服务端 Set-Cookie 会话凭据 */
-    private fun prewarmPortalSession(network: Network, startUrl: String): String {
+    /** 方法二：先 GET 认证页（跟随最多 3 跳且逐跳校验白名单正则）并收集服务端 Set-Cookie 会话凭据 */
+    private fun prewarmPortalSession(network: Network, startUrl: String, allowedRegex: Regex): String {
         var url = startUrl
         val cookieMap = linkedMapOf<String, String>()
         repeat(3) {
@@ -1064,7 +1075,14 @@ class CampusLoginEngine(context: Context) {
                 }
                 val loc = conn.getHeaderField("Location")
                 if (code in 300..399 && !loc.isNullOrBlank()) {
-                    url = URL(URL(url), loc).toString()
+                    val nextUrl = URL(URL(url), loc).toString()
+                    val nextUri = Uri.parse(nextUrl)
+                    val nextHost = nextUri.host.orEmpty()
+                    val nextScheme = nextUri.scheme?.lowercase().orEmpty()
+                    if (nextScheme !in setOf("http", "https") || !allowedRegex.matches(nextHost)) {
+                        return cookieMap.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                    }
+                    url = nextUrl
                 } else {
                     readSnippet(conn, 2048)
                     return cookieMap.entries.joinToString("; ") { "${it.key}=${it.value}" }

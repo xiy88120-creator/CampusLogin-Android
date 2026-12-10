@@ -57,6 +57,7 @@ class CampusGuardService : Service() {
 
     private var wifiCallbackRegistered = false
     private var screenReceiverRegistered = false
+    private var isForegroundActive = false
     private var screenTickerJob: Job? = null
     private var autoAuthJob: Job? = null
     private var delayedHealJob: Job? = null
@@ -166,12 +167,9 @@ class CampusGuardService : Service() {
         if (isScreenInteractive()) {
             startScreenTickerIfNeeded()
         }
-        onWifiEvent(triggerAutoAuth = true, forceBypassCooldown = false, tag = "守护启动")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForegroundSafely(null)
-
         when (intent?.action) {
             ACTION_STOP_GUARD -> {
                 stopSelf()
@@ -191,7 +189,13 @@ class CampusGuardService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
+        }
 
+        if (!isForegroundActive) {
+            startForegroundSafely(null)
+        }
+
+        when (intent?.action) {
             ACTION_FORCE_RESET_AND_CHECK -> {
                 lastFatalFailTimeMs = 0L
                 lastAutoAttemptTimeMs = 0L
@@ -369,6 +373,11 @@ class CampusGuardService : Service() {
                     getSystemService(NotificationManager::class.java)?.cancel(ALERT_NOTIFICATION_ID)
                     val last = store.loadLastResult()
                     updateForegroundNotification("校园网守护中 · 已在线 (${last.latencyText})")
+                }
+
+                is LoginResult.UntrustedWifi -> {
+                    lastFatalFailTimeMs = System.currentTimeMillis()
+                    updateForegroundNotification("非受信 Wi-Fi · 已跳过自动认证")
                 }
 
                 is LoginResult.Failed,
@@ -735,6 +744,7 @@ class CampusGuardService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            isForegroundActive = true
         } catch (_: Exception) {
         }
     }

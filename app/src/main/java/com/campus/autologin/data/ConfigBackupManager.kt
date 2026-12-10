@@ -121,9 +121,9 @@ object ConfigBackupManager {
         config: AppConfig,
         savedAccounts: List<AccountProfile>
     ): List<AccountProfile> {
-        return (listOf(AccountProfile(config.username.trim(), config.password)) + savedAccounts)
-            .filter { it.username.isNotBlank() }
-            .map { it.copy(username = it.username.trim()) }
+        return (listOf(AccountProfile(config.username.trim(), config.password.trim())) + savedAccounts)
+            .map { it.copy(username = it.username.trim(), password = it.password.trim()) }
+            .filter { it.username.isNotBlank() && it.password.isNotBlank() }
             .distinctBy { it.username }
     }
 
@@ -135,18 +135,29 @@ object ConfigBackupManager {
                 }
             }
         }.orEmpty()
+        val rawRegex = json.optString(
+            "allowedPortalRegex",
+            AppConfig.DEFAULT_ALLOWED_PORTAL_REGEX
+        ).trim().ifEmpty { AppConfig.DEFAULT_ALLOWED_PORTAL_REGEX }
+        val safeRegex = runCatching {
+            Regex(rawRegex)
+            rawRegex
+        }.getOrDefault(AppConfig.DEFAULT_ALLOWED_PORTAL_REGEX)
+        val safePort = json.optInt("defaultPortalPort", AppConfig.DEFAULT_PORTAL_PORT)
+            .takeIf { it in 1..65535 }
+            ?: AppConfig.DEFAULT_PORTAL_PORT
         return AppConfig(
-            username = json.optString("username"),
-            password = json.optString("password"),
-            allowedPortalRegex = json.optString(
-                "allowedPortalRegex",
-                AppConfig.DEFAULT_ALLOWED_PORTAL_REGEX
-            ),
-            defaultPortalHost = json.optString("defaultPortalHost", AppConfig.DEFAULT_PORTAL_HOST),
-            defaultPortalPort = json.optInt("defaultPortalPort", AppConfig.DEFAULT_PORTAL_PORT),
-            fallbackMac = json.optString("fallbackMac"),
-            cachedWlanAcName = json.optString("cachedWlanAcName", AppConfig.DEFAULT_WLAN_AC_NAME),
-            cachedNasIp = json.optString("cachedNasIp", AppConfig.DEFAULT_NAS_IP),
+            username = json.optString("username").trim(),
+            password = json.optString("password").trim(),
+            allowedPortalRegex = safeRegex,
+            defaultPortalHost = json.optString("defaultPortalHost", AppConfig.DEFAULT_PORTAL_HOST)
+                .trim().ifEmpty { AppConfig.DEFAULT_PORTAL_HOST },
+            defaultPortalPort = safePort,
+            fallbackMac = json.optString("fallbackMac").trim(),
+            cachedWlanAcName = json.optString("cachedWlanAcName", AppConfig.DEFAULT_WLAN_AC_NAME)
+                .trim().ifEmpty { AppConfig.DEFAULT_WLAN_AC_NAME },
+            cachedNasIp = json.optString("cachedNasIp", AppConfig.DEFAULT_NAS_IP)
+                .trim().ifEmpty { AppConfig.DEFAULT_NAS_IP },
             autoLoginOnOpen = json.optBoolean("autoLoginOnOpen", true),
             autoGuardEnabled = json.optBoolean("autoGuardEnabled", true),
             strategyMode = AuthStrategyMode.fromId(json.optString("strategyMode")),

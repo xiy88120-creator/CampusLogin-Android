@@ -53,6 +53,7 @@ import com.campus.autologin.widget.CampusWidgetProvider
 import com.google.android.material.chip.Chip
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -84,7 +85,13 @@ class MainActivity : AppCompatActivity() {
     private val exportBackupLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
-        if (uri != null && pendingBackupPassword.isNotEmpty()) writeEncryptedBackup(uri)
+        if (uri != null) {
+            if (pendingBackupPassword.isNotEmpty()) {
+                writeEncryptedBackup(uri)
+            } else {
+                showToast("页面已重置，请重新点击导出备份并输入密码")
+            }
+        }
     }
     private val importBackupLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -92,6 +99,7 @@ class MainActivity : AppCompatActivity() {
         if (uri != null) showBackupPasswordDialog(exporting = false, uri = uri)
     }
     private var isBusy = false
+    private var silentCheckJob: Job? = null
     private var autoLoginConsumedThisSession = false
     private var currentPage = Page.HOME
     private var detectedSsid: String = ""
@@ -150,7 +158,15 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         val latest = credentialStore.loadConfig()
-        currentConfig = currentConfig.copy(autoGuardEnabled = latest.autoGuardEnabled)
+        currentConfig = currentConfig.copy(
+            autoGuardEnabled = latest.autoGuardEnabled,
+            fallbackMac = latest.fallbackMac,
+            cachedWlanAcName = latest.cachedWlanAcName,
+            cachedNasIp = latest.cachedNasIp,
+            defaultPortalHost = latest.defaultPortalHost,
+            defaultPortalPort = latest.defaultPortalPort,
+            trustedSsids = latest.trustedSsids
+        )
         refreshGuardCardUi()
         refreshSavedAccountChips()
         refreshAccountSubtitle()
@@ -713,15 +729,16 @@ class MainActivity : AppCompatActivity() {
                 val sourceConfig = credentialStore.loadConfig()
                 val sourceAccounts = credentialStore.loadSavedAccounts()
                 val expectedAccounts = (
-                    listOf(AccountProfile(sourceConfig.username.trim(), sourceConfig.password)) + sourceAccounts
-                    ).filter { it.username.isNotBlank() && it.password.isNotBlank() }
+                    listOf(AccountProfile(sourceConfig.username.trim(), sourceConfig.password.trim())) + sourceAccounts
+                    ).map { it.copy(username = it.username.trim(), password = it.password.trim()) }
+                    .filter { it.username.isNotBlank() && it.password.isNotBlank() }
                     .distinctBy { it.username }
-                val encrypted = withContext(Dispatchers.IO) {
-                    ConfigBackupManager.encrypt(sourceConfig, password, sourceAccounts)
-                }
-                contentResolver.openOutputStream(uri, "w")?.bufferedWriter()?.use { it.write(encrypted) }
-                    ?: throw IllegalStateException("无法写入所选文件")
                 val verified = withContext(Dispatchers.IO) {
+                    val encrypted = ConfigBackupManager.encrypt(sourceConfig, password, sourceAccounts)
+                    val outStream = runCatching { contentResolver.openOutputStream(uri, "wt") }.getOrNull()
+                        ?: contentResolver.openOutputStream(uri, "w")
+                        ?: throw IllegalStateException("无法写入所选文件")
+                    outStream.bufferedWriter().use { it.write(encrypted) }
                     val savedRaw = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                         ?: throw IllegalStateException("无法重新读取备份文件")
                     ConfigBackupManager.decryptBundle(savedRaw, password)
@@ -749,6 +766,8 @@ class MainActivity : AppCompatActivity() {
                 credentialStore.replaceSavedAccounts(bundle.accounts)
                 currentConfig = imported
                 loadSavedConfigToUi()
+                renderStrategyList()
+                refreshBatteryOptButton()
                 fillAdvancedFields()
                 refreshSavedAccountChips()
                 refreshAccountSubtitle()
@@ -1008,12 +1027,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun runNetworkCheck(silent: Boolean, triggerAutoLoginIfNeeded: Boolean) {
-        if (silent) isBusy = true else setBusy(
-            true,
-            badgeText = "检测中",
-            detail = "正在通过物理 Wi-Fi 网卡检测连通性..."
-        )
-        lifecycleScope.launch {
+        if (silent) {
+            if (isBusy || silentCheckJob?.isActive == true) return
+        } else {
+            silentCheckJob?.cancel()
+            setBusy(
+                true,
+                badgeText = "检测中",
+                detail = "正在通过物理 Wi-Fi 网卡检测连通性..."
+            )
+        }
+        val job = lifecycleScope.launch {
             var shouldTriggerAutoLogin = false
             try {
                 val status = loginEngine.inspectNetwork(currentConfig)
@@ -1107,16 +1131,20 @@ class MainActivity : AppCompatActivity() {
                     refreshLogsView()
                 }
             } finally {
-                if (silent) isBusy = false else setBusy(false)
+                if (!silent) setBusy(false)
             }
 
-            if (shouldTriggerAutoLogin) {
+            if (shouldTriggerAutoLogin && !isBusy) {
                 runLogin(currentConfig, sourceTag = "启动自动")
             }
+        }
+        if (silent) {
+            silentCheckJob = job
         }
     }
 
     private fun runLogin(config: AppConfig, sourceTag: String = "App") {
+        silentCheckJob?.cancel()
         autoLoginConsumedThisSession = true
         setBusy(true, badgeText = "认证中", detail = "正在绑定物理 Wi-Fi 网卡向校园网网关发起认证...")
         lifecycleScope.launch {
@@ -1174,6 +1202,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun runFullDiagnostics() {
+        silentCheckJob?.cancel()
         setBusy(true, badgeText = "体检中", detail = "正在逐项检测 Wi-Fi、VPN 旁路、门禁跳转与端口可达性...")
         lifecycleScope.launch {
             try {

@@ -326,7 +326,26 @@ class SecureCredentialStore(context: Context) {
         return keyGenerator.generateKey()
     }
 
+    private fun resetSecretKey() {
+        runCatching {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (keyStore.containsAlias(KEY_ALIAS)) {
+                keyStore.deleteEntry(KEY_ALIAS)
+            }
+        }
+    }
+
     private fun encrypt(plainText: String): String {
+        return try {
+            encryptOnce(plainText)
+        } catch (_: Exception) {
+            // 系统升级或锁屏变更导致 Keystore 密钥失效时，自动重建密钥容灾恢复，避免闪退
+            resetSecretKey()
+            encryptOnce(plainText)
+        }
+    }
+
+    private fun encryptOnce(plainText: String): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
         val iv = cipher.iv

@@ -1,4 +1,4 @@
-# 校园网快连 v4.3.3（Android）
+# 校园网快连 v4.3.4（Android）
 
 由 Windows 端 `CampusLogin` 移植并针对 Android 持续增强的原生应用，使用 Kotlin + Material 3，包名为 `com.campus.autologin`。
 
@@ -41,7 +41,7 @@
 
 ## 下载与安装
 
-- [下载 CampusLogin v4.3.3 APK](https://github.com/xiy88120-creator/campus-login-android/releases/download/v4.3.3/CampusLogin-debug.apk)
+- [下载 CampusLogin v4.3.4 APK](https://github.com/xiy88120-creator/campus-login-android/releases/download/v4.3.4/CampusLogin-debug.apk)
 - 也可前往本仓库 **Releases** 页面下载对应版本的 `CampusLogin-debug.apk`。
 - 当前发布的是 Debug 测试包；同签名版本可覆盖安装并保留账号与设置。若系统提示签名不一致，请先备份配置，再卸载旧版后安装。
 

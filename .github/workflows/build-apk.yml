@@ -45,10 +45,14 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
 
-      - name: Prepare APK filename
+      - name: Prepare APK filename and read app version
+        id: app_version
         run: |
           ls -lh app/build/outputs/apk/debug/
           cp app/build/outputs/apk/debug/app-debug.apk CampusLogin-debug.apk
+          VERSION=$(sed -n 's/^[[:space:]]*versionName = "\(.*\)"/\1/p' app/build.gradle.kts | head -n 1)
+          test -n "$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -60,11 +64,13 @@ jobs:
       - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v4.2.2
-          name: CampusLogin Android v4.2.2
+          tag_name: v${{ steps.app_version.outputs.version }}
+          name: CampusLogin Android v${{ steps.app_version.outputs.version }}
           body: |
             由 GitHub Actions 自动构建的校园网无感快连安装包（免解压直装，可直接覆盖安装）。
-            - **状态化操作按钮**：已连通时主按钮显示「重新认证联网」，待认证时显示「一键认证联网」；实时网速自动缩放字号，单行完整显示
+            - **状态化操作按钮**：在线只检测、待认证一键认证、未连 Wi-Fi 打开连接面板、未配置账号直达账号页
+            - **首页信息精简**：在线说明不再重复指标；账号脱敏显示；上下行网速分两行完整展示
+            - **自动版本发布**：Release 标签与标题自动读取 app/build.gradle.kts 中的 versionName
             - **全新分层界面**：一级首页只留连接状态主卡 + 两个二级入口（去掉重复的右上角入口），账号策略与「服务·工具·日志」各占独立页面，高级网关为三级页
             - **服务开关移到二级页**：在校守护 / 离校已关一键切换，一级首页入口副标题实时显示服务状态
             - **全自动无感直连**：连入校园网 Wi-Fi 或触发门禁提醒时后台毫秒级自动认证，无需再手动点击

@@ -52,6 +52,7 @@ import kotlinx.coroutines.launch
 class MainActivity : AppCompatActivity() {
 
     private enum class Page { HOME, ACCOUNT, TOOLS, ADVANCED }
+    private enum class PrimaryAction { AUTHENTICATE, CHECK_NETWORK, OPEN_WIFI, EDIT_ACCOUNT }
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var credentialStore: SecureCredentialStore
@@ -62,6 +63,7 @@ class MainActivity : AppCompatActivity() {
     private var isBusy = false
     private var autoLoginConsumedThisSession = false
     private var currentPage = Page.HOME
+    private var primaryAction = PrimaryAction.AUTHENTICATE
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -88,6 +90,7 @@ class MainActivity : AppCompatActivity() {
         refreshSavedAccountChips()
         refreshLogsView()
         showPage(Page.HOME)
+        if (!currentConfig.hasCredentials) setPrimaryAction(PrimaryAction.EDIT_ACCOUNT)
     }
 
     override fun onResume() {
@@ -153,6 +156,9 @@ class MainActivity : AppCompatActivity() {
         binding.pageAccount.visibility = if (page == Page.ACCOUNT) View.VISIBLE else View.GONE
         binding.pageTools.visibility = if (page == Page.TOOLS) View.VISIBLE else View.GONE
         binding.pageAdvanced.visibility = if (page == Page.ADVANCED) View.VISIBLE else View.GONE
+        if (page == Page.HOME && primaryAction == PrimaryAction.EDIT_ACCOUNT && currentConfig.hasCredentials) {
+            setPrimaryAction(PrimaryAction.AUTHENTICATE)
+        }
         val target = when (page) {
             Page.HOME -> binding.pageHome
             Page.ACCOUNT -> binding.pageAccount
@@ -215,7 +221,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshAccountSubtitle() {
         val account = currentConfig.username.ifBlank { "未配置账号" }
-        binding.tvAccountSubtitle.text = "$account · ${strategyShortName(currentConfig.strategyMode)}"
+        val maskedAccount = if (account == "未配置账号") account else maskAccount(account)
+        binding.tvAccountSubtitle.text = "$maskedAccount · ${strategyShortName(currentConfig.strategyMode)}"
+    }
+
+    private fun maskAccount(account: String): String {
+        return if (account.length <= 7) {
+            "${account.take(1)}****${account.takeLast(1)}"
+        } else {
+            "${account.take(3)}****${account.takeLast(4)}"
+        }
     }
 
     private fun fillAdvancedFields() {
@@ -292,6 +307,21 @@ class MainActivity : AppCompatActivity() {
     private fun setupListeners() {
         binding.btnLogin.setOnClickListener {
             if (isBusy) return@setOnClickListener
+            when (primaryAction) {
+                PrimaryAction.CHECK_NETWORK -> {
+                    runNetworkCheck(silent = false, triggerAutoLoginIfNeeded = false)
+                    return@setOnClickListener
+                }
+                PrimaryAction.OPEN_WIFI -> {
+                    openWifiPanel()
+                    return@setOnClickListener
+                }
+                PrimaryAction.EDIT_ACCOUNT -> {
+                    showPage(Page.ACCOUNT)
+                    return@setOnClickListener
+                }
+                PrimaryAction.AUTHENTICATE -> Unit
+            }
             val config = collectConfigFromUi()
             if (!config.hasCredentials) {
                 showToast("请先输入校园网账号和密码")
@@ -606,7 +636,9 @@ class MainActivity : AppCompatActivity() {
                 if (online) R.color.status_online_fg else R.color.text_secondary
             )
         )
-        binding.tvMetricSpeed.text = speed.substringBefore(' ')
+        val downSpeed = speed.substringBefore(' ').trim()
+        val upSpeed = speed.substringAfter(' ', "").trim()
+        binding.tvMetricSpeed.text = if (upSpeed.isBlank()) downSpeed else "$downSpeed\n$upSpeed"
     }
 
     private fun openWifiPanel() {
@@ -664,7 +696,7 @@ class MainActivity : AppCompatActivity() {
                             badge = "未连接 Wi-Fi",
                             bgRes = R.color.status_neutral_bg,
                             fgRes = R.color.status_neutral_fg,
-                            detail = "请先连接到校园网 Wi-Fi，再点击一键认证。"
+                            detail = "点击下方按钮连接校园网 Wi-Fi。"
                         )
                     }
 
@@ -683,7 +715,7 @@ class MainActivity : AppCompatActivity() {
                             badge = "已连通校园网",
                             bgRes = R.color.status_online_bg,
                             fgRes = R.color.status_online_fg,
-                            detail = "当前 Wi-Fi 已正常连通互联网（${status.summaryText}）。"
+                            detail = "当前 Wi-Fi 已正常连通互联网。"
                         )
                     }
 
@@ -698,9 +730,13 @@ class MainActivity : AppCompatActivity() {
                             latencyText = status.latencyText
                         )
                         CampusWidgetProvider.refreshAllWidgets(this@MainActivity)
-                        val portalHint = status.detectedPortalHost?.let {
-                            "检测到认证网关：$it，点击下方按钮即可一键认证。"
-                        } ?: "当前 Wi-Fi 尚未放行外网，点击下方按钮尝试认证。"
+                        val portalHint = if (!currentConfig.hasCredentials) {
+                            "尚未保存上网账号，请先完成账号配置。"
+                        } else {
+                            status.detectedPortalHost?.let {
+                                "检测到认证网关：$it，点击下方按钮即可一键认证。"
+                            } ?: "当前 Wi-Fi 尚未放行外网，点击下方按钮尝试认证。"
+                        }
                         applyStatus(
                             badge = "校园网待认证",
                             bgRes = R.color.status_pending_bg,
@@ -831,11 +867,28 @@ class MainActivity : AppCompatActivity() {
         binding.tvHeroTitle.text = badge
         binding.tvHeroTitle.setTextColor(ContextCompat.getColor(this, fgRes))
         binding.tvStatusDetail.text = detail
-        binding.btnLogin.setText(
-            if (bgRes == R.color.status_online_bg) R.string.btn_reauth_now else R.string.btn_login_now
-        )
+        val nextAction = when {
+            bgRes == R.color.status_online_bg -> PrimaryAction.CHECK_NETWORK
+            badge == "未连接 Wi-Fi" || badge == "未连 Wi-Fi" -> PrimaryAction.OPEN_WIFI
+            badge == "未配置" || (bgRes == R.color.status_pending_bg && !currentConfig.hasCredentials) ->
+                PrimaryAction.EDIT_ACCOUNT
+            else -> PrimaryAction.AUTHENTICATE
+        }
+        setPrimaryAction(nextAction)
         binding.ivStatusIcon.setImageResource(
             if (bgRes == R.color.status_online_bg) R.drawable.ic_widget_wifi_on else R.drawable.ic_widget_wifi_off
+        )
+    }
+
+    private fun setPrimaryAction(action: PrimaryAction) {
+        primaryAction = action
+        binding.btnLogin.setText(
+            when (action) {
+                PrimaryAction.AUTHENTICATE -> R.string.btn_login_now
+                PrimaryAction.CHECK_NETWORK -> R.string.btn_check_network
+                PrimaryAction.OPEN_WIFI -> R.string.btn_connect_campus_wifi
+                PrimaryAction.EDIT_ACCOUNT -> R.string.btn_setup_account
+            }
         )
     }
 

@@ -47,6 +47,8 @@
     <string name="hint_fallback_mac">备用 MAC（留空将在认证时自动学习缓存）</string>
     <string name="hint_trusted_ssids">受信校园网 Wi-Fi 名称（可选）</string>
     <string name="trusted_ssids_summary">多个名称用逗号分隔。留空表示不限制；填写后仅这些 Wi-Fi 会自动认证，手动认证不受影响。读取名称需系统定位权限。</string>
+    <string name="current_wifi_unknown">当前 Wi-Fi：名称不可读</string>
+    <string name="btn_trust_current">信任当前</string>
     <string name="btn_import_desktop_json">从剪贴板导入电脑端 config.json</string>
     <string name="btn_confirm">确定</string>
     <string name="btn_cancel">取消</string>

@@ -20,6 +20,7 @@ import android.provider.Settings
 import android.text.InputType
 import android.view.View
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
@@ -36,6 +37,7 @@ import com.campus.autologin.core.LoginResult
 import com.campus.autologin.core.NetworkStatus
 import com.campus.autologin.core.WifiNetworkResolver
 import com.campus.autologin.data.AppConfig
+import com.campus.autologin.data.AccountProfile
 import com.campus.autologin.data.AuthStrategyMode
 import com.campus.autologin.data.ConfigBackupManager
 import com.campus.autologin.data.ConnectionStatsStore
@@ -91,6 +93,7 @@ class MainActivity : AppCompatActivity() {
     private var isBusy = false
     private var autoLoginConsumedThisSession = false
     private var currentPage = Page.HOME
+    private var detectedSsid: String = ""
     private var primaryAction = PrimaryAction.AUTHENTICATE
     private val foregroundRefreshHandler = Handler(Looper.getMainLooper())
     private val foregroundRefreshRunnable = object : Runnable {
@@ -151,6 +154,7 @@ class MainActivity : AppCompatActivity() {
         refreshLogsView()
         refreshQualityStats()
         refreshBatteryOptButton()
+        if (currentPage == Page.ADVANCED) refreshCurrentSsid()
         if (!isBusy) {
             val allowAutoLogin = !autoLoginConsumedThisSession &&
                 currentConfig.autoLoginOnOpen &&
@@ -162,6 +166,15 @@ class MainActivity : AppCompatActivity() {
         foregroundRefreshHandler.removeCallbacks(liveSpeedRunnable)
         resetLiveTrafficSample()
         foregroundRefreshHandler.post(liveSpeedRunnable)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_LOCATION_FOR_SSID) refreshCurrentSsid()
     }
 
     override fun onPause() {
@@ -231,7 +244,10 @@ class MainActivity : AppCompatActivity() {
             refreshQualityStats()
             refreshLogsView()
         }
-        if (page == Page.ADVANCED) fillAdvancedFields()
+        if (page == Page.ADVANCED) {
+            fillAdvancedFields()
+            refreshCurrentSsid()
+        }
     }
 
     // ==================== 配置读写 ====================
@@ -310,6 +326,23 @@ class MainActivity : AppCompatActivity() {
         binding.etAdvPort.setText(currentConfig.defaultPortalPort.toString())
         binding.etAdvMac.setText(currentConfig.fallbackMac)
         binding.etTrustedSsids.setText(currentConfig.trustedSsids.joinToString("，"))
+    }
+
+    private fun refreshCurrentSsid() {
+        val hasPermission = ContextCompat.checkSelfPermission(
+            this,
+            android.Manifest.permission.ACCESS_FINE_LOCATION
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        detectedSsid = if (hasPermission) trafficResolver.currentSsid() else ""
+        val trusted = detectedSsid.isNotBlank() && detectedSsid in currentConfig.trustedSsids
+        binding.tvCurrentSsid.text = when {
+            !hasPermission -> "当前 Wi-Fi：需要定位权限"
+            detectedSsid.isBlank() -> getString(R.string.current_wifi_unknown)
+            trusted -> "当前 Wi-Fi：$detectedSsid（已受信）"
+            else -> "当前 Wi-Fi：$detectedSsid"
+        }
+        binding.btnTrustCurrentSsid.text = if (trusted) "已受信" else getString(R.string.btn_trust_current)
+        binding.btnTrustCurrentSsid.isEnabled = !trusted
     }
 
     // ==================== 连接方法列表 ====================
@@ -462,6 +495,21 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnAdvSave.setOnClickListener { saveAdvancedSettings() }
 
+        binding.btnTrustCurrentSsid.setOnClickListener {
+            if (detectedSsid.isBlank()) {
+                requestPermissions(
+                    arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION),
+                    REQUEST_LOCATION_FOR_SSID
+                )
+                showToast("请允许定位权限并开启系统定位后重试")
+                return@setOnClickListener
+            }
+            val trusted = currentConfig.trustedSsids.toMutableSet().apply { add(detectedSsid) }
+            binding.etTrustedSsids.setText(trusted.joinToString(", "))
+            saveAdvancedSettings("已将 ${detectedSsid} 设为受信 Wi-Fi")
+            refreshCurrentSsid()
+        }
+
         binding.btnAdvReset.setOnClickListener { resetAdvancedSettings() }
 
         binding.btnImportConfig.setOnClickListener { importDesktopConfig() }
@@ -496,7 +544,7 @@ class MainActivity : AppCompatActivity() {
 
     // ==================== 高级网关（三级页） ====================
 
-    private fun saveAdvancedSettings() {
+    private fun saveAdvancedSettings(successMessage: String = "高级设置已保存") {
         val regexStr = binding.etAdvRegex.text?.toString()?.trim().orEmpty()
         if (regexStr.isNotEmpty()) {
             try {
@@ -541,7 +589,7 @@ class MainActivity : AppCompatActivity() {
         refreshLogsView()
         fillAdvancedFields()
         refreshAccountSubtitle()
-        showToast("高级设置已保存")
+        showToast(successMessage)
     }
 
     private fun resetAdvancedSettings() {
@@ -593,19 +641,33 @@ class MainActivity : AppCompatActivity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             isSingleLine = true
         }
+        val confirmInput = EditText(this).apply {
+            hint = "再次输入备份密码"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            isSingleLine = true
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val horizontal = (24 * resources.displayMetrics.density).toInt()
+            setPadding(horizontal, 0, horizontal, 0)
+            addView(input)
+            if (exporting) addView(confirmInput)
+        }
         MaterialAlertDialogBuilder(this)
             .setTitle(if (exporting) "设置备份密码" else "输入备份密码")
-            .setMessage(if (exporting) "密码只用于加密备份，不会上传或另行保存。" else "将使用此密码解密并恢复账号、策略及网关配置。")
-            .setView(input)
+            .setMessage(if (exporting) "两次输入需一致。密码只用于加密备份，不会上传或另行保存。" else "将使用此密码解密并恢复全部账号、策略及网关配置。")
+            .setView(container)
             .setNegativeButton("取消", null)
             .setPositiveButton(if (exporting) "选择保存位置" else "开始恢复") { _, _ ->
                 val password = input.text?.toString().orEmpty()
                 if (exporting) {
-                    if (password.length < 6) {
-                        showToast("备份密码至少需要 6 位")
-                    } else {
-                        pendingBackupPassword = password
-                        exportBackupLauncher.launch("campus-login-backup.json")
+                    when {
+                        password.length < 6 -> showToast("备份密码至少需要 6 位")
+                        password != confirmInput.text?.toString().orEmpty() -> showToast("两次输入的密码不一致")
+                        else -> {
+                            pendingBackupPassword = password
+                            exportBackupLauncher.launch("campus-login-backup.json")
+                        }
                     }
                 } else if (uri != null) {
                     readEncryptedBackup(uri, password)
@@ -619,12 +681,26 @@ class MainActivity : AppCompatActivity() {
         pendingBackupPassword = ""
         lifecycleScope.launch {
             try {
+                val sourceConfig = credentialStore.loadConfig()
+                val sourceAccounts = credentialStore.loadSavedAccounts()
+                val expectedAccounts = (
+                    listOf(AccountProfile(sourceConfig.username.trim(), sourceConfig.password)) + sourceAccounts
+                    ).filter { it.username.isNotBlank() && it.password.isNotBlank() }
+                    .distinctBy { it.username }
                 val encrypted = withContext(Dispatchers.IO) {
-                    ConfigBackupManager.encrypt(credentialStore.loadConfig(), password)
+                    ConfigBackupManager.encrypt(sourceConfig, password, sourceAccounts)
                 }
                 contentResolver.openOutputStream(uri, "w")?.bufferedWriter()?.use { it.write(encrypted) }
                     ?: throw IllegalStateException("无法写入所选文件")
-                showToast("加密备份已保存，请妥善保管备份密码")
+                val verified = withContext(Dispatchers.IO) {
+                    val savedRaw = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        ?: throw IllegalStateException("无法重新读取备份文件")
+                    ConfigBackupManager.decryptBundle(savedRaw, password)
+                }
+                check(verified.config == sourceConfig && verified.accounts == expectedAccounts) {
+                    "备份校验失败，请重新导出"
+                }
+                showToast("加密备份已保存并通过校验（${verified.accounts.size} 个账号）")
             } catch (error: Exception) {
                 showToast("备份失败：${error.message ?: "未知错误"}")
             }
@@ -634,12 +710,14 @@ class MainActivity : AppCompatActivity() {
     private fun readEncryptedBackup(uri: Uri, password: String) {
         lifecycleScope.launch {
             try {
-                val imported = withContext(Dispatchers.IO) {
+                val bundle = withContext(Dispatchers.IO) {
                     val raw = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                         ?: throw IllegalArgumentException("无法读取所选文件")
-                    ConfigBackupManager.decrypt(raw, password)
+                    ConfigBackupManager.decryptBundle(raw, password)
                 }
-                credentialStore.saveConfig(imported, rememberAccount = imported.hasCredentials)
+                val imported = bundle.config
+                credentialStore.saveConfig(imported, rememberAccount = false)
+                credentialStore.replaceSavedAccounts(bundle.accounts)
                 currentConfig = imported
                 loadSavedConfigToUi()
                 fillAdvancedFields()
@@ -647,7 +725,7 @@ class MainActivity : AppCompatActivity() {
                 refreshAccountSubtitle()
                 refreshQualityStats()
                 CampusGuardService.syncGuardState(this@MainActivity)
-                showToast("加密备份恢复成功")
+                showToast("加密备份恢复成功（${bundle.accounts.size} 个账号）")
             } catch (error: Exception) {
                 showToast(error.message ?: "备份恢复失败")
             }
@@ -1175,7 +1253,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val FOREGROUND_REFRESH_INTERVAL_MS = 5_000L
+        private const val FOREGROUND_REFRESH_INTERVAL_MS = 15_000L
         private const val LIVE_SPEED_INTERVAL_MS = 1_000L
         private const val REQUEST_LOCATION_FOR_SSID = 72
     }

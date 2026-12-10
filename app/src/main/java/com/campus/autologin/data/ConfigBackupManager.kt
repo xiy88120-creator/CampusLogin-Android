@@ -11,19 +11,29 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
+data class ConfigBackupBundle(
+    val config: AppConfig,
+    val accounts: List<AccountProfile>
+)
+
 /** 使用用户密码派生密钥的本地配置备份；明文账号和密码不会写出到备份文件。 */
 object ConfigBackupManager {
     private const val FORMAT = "campus-login-encrypted-backup"
     private const val VERSION = 1
     private const val ITERATIONS = 120_000
 
-    fun encrypt(config: AppConfig, password: String): String {
+    fun encrypt(
+        config: AppConfig,
+        password: String,
+        savedAccounts: List<AccountProfile> = emptyList()
+    ): String {
         require(password.length >= 6) { "备份密码至少需要 6 位" }
+        val accounts = normalizedAccounts(config, savedAccounts)
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, deriveKey(password, salt), GCMParameterSpec(128, iv))
-        val encrypted = cipher.doFinal(configToJson(config).toString().toByteArray(Charsets.UTF_8))
+        val encrypted = cipher.doFinal(configToJson(config, accounts).toString().toByteArray(Charsets.UTF_8))
         return JSONObject()
             .put("format", FORMAT)
             .put("version", VERSION)
@@ -36,7 +46,9 @@ object ConfigBackupManager {
             .toString(2)
     }
 
-    fun decrypt(raw: String, password: String): AppConfig {
+    fun decrypt(raw: String, password: String): AppConfig = decryptBundle(raw, password).config
+
+    fun decryptBundle(raw: String, password: String): ConfigBackupBundle {
         val root = runCatching { JSONObject(raw) }.getOrElse {
             throw IllegalArgumentException("不是有效的备份文件", it)
         }
@@ -55,7 +67,20 @@ object ConfigBackupManager {
                 GCMParameterSpec(128, iv)
             )
             val plain = cipher.doFinal(encrypted).toString(Charsets.UTF_8)
-            configFromJson(JSONObject(plain))
+            val json = JSONObject(plain)
+            val config = configFromJson(json)
+            val importedAccounts = json.optJSONArray("accounts")?.let { array ->
+                buildList {
+                    for (index in 0 until array.length()) {
+                        val item = array.optJSONObject(index) ?: continue
+                        val username = item.optString("username").trim()
+                        if (username.isNotEmpty()) {
+                            add(AccountProfile(username, item.optString("password")))
+                        }
+                    }
+                }
+            }.orEmpty()
+            ConfigBackupBundle(config, normalizedAccounts(config, importedAccounts))
         } catch (error: GeneralSecurityException) {
             throw IllegalArgumentException("备份密码错误或文件已损坏", error)
         } catch (error: org.json.JSONException) {
@@ -73,7 +98,7 @@ object ConfigBackupManager {
         }
     }
 
-    private fun configToJson(config: AppConfig): JSONObject = JSONObject()
+    private fun configToJson(config: AppConfig, accounts: List<AccountProfile>): JSONObject = JSONObject()
         .put("username", config.username)
         .put("password", config.password)
         .put("allowedPortalRegex", config.allowedPortalRegex)
@@ -86,6 +111,21 @@ object ConfigBackupManager {
         .put("autoGuardEnabled", config.autoGuardEnabled)
         .put("strategyMode", config.strategyMode.id)
         .put("trustedSsids", JSONArray(config.trustedSsids.toList()))
+        .put("accounts", JSONArray().apply {
+            accounts.forEach { account ->
+                put(JSONObject().put("username", account.username).put("password", account.password))
+            }
+        })
+
+    private fun normalizedAccounts(
+        config: AppConfig,
+        savedAccounts: List<AccountProfile>
+    ): List<AccountProfile> {
+        return (listOf(AccountProfile(config.username.trim(), config.password)) + savedAccounts)
+            .filter { it.username.isNotBlank() }
+            .map { it.copy(username = it.username.trim()) }
+            .distinctBy { it.username }
+    }
 
     private fun configFromJson(json: JSONObject): AppConfig {
         val trusted = json.optJSONArray("trustedSsids")?.let { array ->

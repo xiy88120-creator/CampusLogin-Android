@@ -158,6 +158,13 @@ class SecureCredentialStore(context: Context) {
         }
     }
 
+    fun replaceSavedAccounts(accounts: List<AccountProfile>) {
+        val normalized = accounts.map { it.copy(username = it.username.trim()) }
+            .filter { it.username.isNotEmpty() && it.password.isNotEmpty() }
+            .distinctBy { it.username }
+        saveAccountsList(normalized)
+    }
+
     private fun saveAccountsList(accounts: List<AccountProfile>) {
         if (accounts.isEmpty()) {
             prefs.edit().remove(KEY_ACCOUNTS_ENC).apply()

@@ -176,6 +176,11 @@ class WifiNetworkResolver(context: Context) {
         }
     }
 
+    fun currentSsid(): String {
+        val match = findWifiFromAllNetworks() ?: return ""
+        return resolveSsid(connectivityManager.getNetworkCapabilities(match.first))
+    }
+
     /**
      * 快速读取本地 Wi-Fi 连接态与协商速率（无网络发包，耗时 < 2ms，适合小组件本地刷新）。
      */

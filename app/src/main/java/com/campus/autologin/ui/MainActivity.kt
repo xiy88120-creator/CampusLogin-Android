@@ -14,9 +14,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
-import android.view.LayoutInflater
 import android.view.View
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.ColorRes
 import androidx.appcompat.app.AppCompatActivity
@@ -34,7 +34,7 @@ import com.campus.autologin.data.LogStore
 import com.campus.autologin.data.SecureCredentialStore
 import com.campus.autologin.data.WidgetBadgeStyle
 import com.campus.autologin.databinding.ActivityMainBinding
-import com.campus.autologin.databinding.DialogAdvancedSettingsBinding
+import com.campus.autologin.databinding.ItemStrategyBinding
 import com.campus.autologin.service.CampusGuardService
 import com.campus.autologin.tile.CampusLoginTileService
 import com.campus.autologin.widget.CampusWidgetProvider
@@ -42,7 +42,16 @@ import com.google.android.material.chip.Chip
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.launch
 
+/**
+ * 分层界面主 Activity：
+ * ① 一级首页（连接状态主卡 + 两个二级入口）
+ * ② 二级页：账号与认证策略
+ * ③ 二级页：服务 · 工具 · 日志
+ * ④ 三级页：高级网关设置
+ */
 class MainActivity : AppCompatActivity() {
+
+    private enum class Page { HOME, ACCOUNT, TOOLS, ADVANCED }
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var credentialStore: SecureCredentialStore
@@ -52,6 +61,7 @@ class MainActivity : AppCompatActivity() {
     private var currentConfig: AppConfig = AppConfig()
     private var isBusy = false
     private var autoLoginConsumedThisSession = false
+    private var currentPage = Page.HOME
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -66,14 +76,18 @@ class MainActivity : AppCompatActivity() {
         loginEngine = CampusLoginEngine(this)
 
         loadSavedConfigToUi()
+        setupNavigation()
         setupListeners()
         setupQuickAccessCard()
-        setupStrategyChips()
+        renderStrategyList()
         refreshGuardCardUi()
+        refreshAccountSubtitle()
+        fillAdvancedFields()
         CampusGuardService.syncGuardState(this)
         refreshBatteryOptButton()
         refreshSavedAccountChips()
         refreshLogsView()
+        showPage(Page.HOME)
     }
 
     override fun onResume() {
@@ -82,6 +96,7 @@ class MainActivity : AppCompatActivity() {
         currentConfig = currentConfig.copy(autoGuardEnabled = latest.autoGuardEnabled)
         refreshGuardCardUi()
         refreshSavedAccountChips()
+        refreshAccountSubtitle()
         refreshLogsView()
         refreshBatteryOptButton()
         if (!isBusy) {
@@ -92,10 +107,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ==================== 页面与导航 ====================
+
     private fun applySystemBarInsets() {
-        val baseTop = binding.rootScroll.paddingTop
-        val baseBottom = binding.rootScroll.paddingBottom
-        ViewCompat.setOnApplyWindowInsetsListener(binding.rootScroll) { view, insets ->
+        val baseTop = binding.rootContainer.paddingTop
+        val baseBottom = binding.rootContainer.paddingBottom
+        ViewCompat.setOnApplyWindowInsetsListener(binding.rootContainer) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             view.setPadding(
                 view.paddingLeft,
@@ -106,6 +123,49 @@ class MainActivity : AppCompatActivity() {
             insets
         }
     }
+
+    private fun setupNavigation() {
+        binding.btnHeaderTools.setOnClickListener { showPage(Page.TOOLS) }
+        binding.navAccount.setOnClickListener { showPage(Page.ACCOUNT) }
+        binding.navTools.setOnClickListener { showPage(Page.TOOLS) }
+        binding.btnBackAccount.setOnClickListener { showPage(Page.HOME) }
+        binding.btnBackTools.setOnClickListener { showPage(Page.HOME) }
+        binding.btnBackAdvanced.setOnClickListener { showPage(Page.ACCOUNT) }
+        binding.btnAdvanced.setOnClickListener { showPage(Page.ADVANCED) }
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when (currentPage) {
+                    Page.HOME -> {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    }
+
+                    Page.ACCOUNT, Page.TOOLS -> showPage(Page.HOME)
+                    Page.ADVANCED -> showPage(Page.ACCOUNT)
+                }
+            }
+        })
+    }
+
+    private fun showPage(page: Page) {
+        currentPage = page
+        binding.pageHome.visibility = if (page == Page.HOME) View.VISIBLE else View.GONE
+        binding.pageAccount.visibility = if (page == Page.ACCOUNT) View.VISIBLE else View.GONE
+        binding.pageTools.visibility = if (page == Page.TOOLS) View.VISIBLE else View.GONE
+        binding.pageAdvanced.visibility = if (page == Page.ADVANCED) View.VISIBLE else View.GONE
+        val target = when (page) {
+            Page.HOME -> binding.pageHome
+            Page.ACCOUNT -> binding.pageAccount
+            Page.TOOLS -> binding.pageTools
+            Page.ADVANCED -> binding.pageAdvanced
+        }
+        target.scrollTo(0, 0)
+        if (page == Page.ACCOUNT) refreshAccountSubtitle()
+        if (page == Page.ADVANCED) fillAdvancedFields()
+    }
+
+    // ==================== 配置读写 ====================
 
     private fun loadSavedConfigToUi() {
         currentConfig = credentialStore.loadConfig()
@@ -126,23 +186,109 @@ class MainActivity : AppCompatActivity() {
     private fun refreshGuardCardUi() {
         val enabled = currentConfig.autoGuardEnabled
         if (enabled) {
-            binding.tvGuardTitle.text = "● 自动联网服务：运行中（在校）"
-            binding.tvGuardTitle.setTextColor(ContextCompat.getColor(this, R.color.status_online_fg))
-            binding.tvGuardSubtitle.text = "连上校园网自动认证 · 桌面小组件实时刷新"
-            binding.btnToggleGuard.text = "关闭服务"
+            binding.tvGuardState.text = getString(R.string.guard_state_on)
+            binding.tvGuardState.backgroundTintList =
+                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.status_online_bg))
+            binding.tvGuardState.setTextColor(ContextCompat.getColor(this, R.color.status_online_fg))
+            binding.viewGuardDot.backgroundTintList =
+                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.status_online_fg))
+            binding.tvGuardSubtitle.text = getString(R.string.guard_subtitle_on)
+            binding.btnToggleGuard.text = getString(R.string.guard_btn_off)
             binding.btnToggleGuard.backgroundTintList =
                 ColorStateList.valueOf(ContextCompat.getColor(this, R.color.status_error_bg))
             binding.btnToggleGuard.setTextColor(ContextCompat.getColor(this, R.color.status_error_fg))
+            binding.tvToolsSubtitle.text = getString(R.string.nav_tools_subtitle_on)
         } else {
-            binding.tvGuardTitle.text = "○ 自动联网服务：已关闭（离校省电）"
-            binding.tvGuardTitle.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
-            binding.tvGuardSubtitle.text = "后台服务已完全停止，不在学校时零驻留零耗电"
-            binding.btnToggleGuard.text = "开启服务"
+            binding.tvGuardState.text = getString(R.string.guard_state_off)
+            binding.tvGuardState.backgroundTintList =
+                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.status_neutral_bg))
+            binding.tvGuardState.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            binding.viewGuardDot.backgroundTintList =
+                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.text_secondary))
+            binding.tvGuardSubtitle.text = getString(R.string.guard_subtitle_off)
+            binding.btnToggleGuard.text = getString(R.string.guard_btn_on)
             binding.btnToggleGuard.backgroundTintList =
                 ColorStateList.valueOf(ContextCompat.getColor(this, R.color.brand_primary))
             binding.btnToggleGuard.setTextColor(ContextCompat.getColor(this, R.color.brand_on_primary))
+            binding.tvToolsSubtitle.text = getString(R.string.nav_tools_subtitle_off)
         }
     }
+
+    private fun refreshAccountSubtitle() {
+        val account = currentConfig.username.ifBlank { "未配置账号" }
+        binding.tvAccountSubtitle.text = "$account · ${strategyShortName(currentConfig.strategyMode)}"
+    }
+
+    private fun fillAdvancedFields() {
+        val macText = currentConfig.fallbackMac.ifBlank { "尚未缓存（首次成功抓包后自动记录）" }
+        binding.tvLearnedParams.text = buildString {
+            append("自动学习缓存参数\n")
+            append("MAC : ").append(macText).append('\n')
+            append("AC  : ").append(currentConfig.cachedWlanAcName).append('\n')
+            append("NAS : ").append(currentConfig.cachedNasIp)
+        }
+        binding.etAdvRegex.setText(currentConfig.allowedPortalRegex)
+        binding.etAdvHost.setText(currentConfig.defaultPortalHost)
+        binding.etAdvPort.setText(currentConfig.defaultPortalPort.toString())
+        binding.etAdvMac.setText(currentConfig.fallbackMac)
+    }
+
+    // ==================== 连接方法列表 ====================
+
+    private fun strategyTitle(mode: AuthStrategyMode): String = when (mode) {
+        AuthStrategyMode.AUTO -> "智能自动换方法（推荐）"
+        AuthStrategyMode.FAST_DIRECT -> "1 · 极速并发直连"
+        AuthStrategyMode.SESSION_PREWARM -> "2 · 会话预热仿真"
+        AuthStrategyMode.BOUND_RECONSTRUCT -> "3 · 物理网卡强绑"
+        AuthStrategyMode.COMPAT_JSON -> "4 · JSON 兼容穿透"
+    }
+
+    private fun strategyDesc(mode: AuthStrategyMode): String = when (mode) {
+        AuthStrategyMode.AUTO -> getString(R.string.strategy_auto_desc)
+        AuthStrategyMode.FAST_DIRECT -> getString(R.string.strategy_fast_desc)
+        AuthStrategyMode.SESSION_PREWARM -> getString(R.string.strategy_prewarm_desc)
+        AuthStrategyMode.BOUND_RECONSTRUCT -> getString(R.string.strategy_bound_desc)
+        AuthStrategyMode.COMPAT_JSON -> getString(R.string.strategy_compat_desc)
+    }
+
+    private fun strategyShortName(mode: AuthStrategyMode): String = when (mode) {
+        AuthStrategyMode.AUTO -> "智能自动"
+        AuthStrategyMode.FAST_DIRECT -> "极速直连"
+        AuthStrategyMode.SESSION_PREWARM -> "会话预热"
+        AuthStrategyMode.BOUND_RECONSTRUCT -> "网卡强绑"
+        AuthStrategyMode.COMPAT_JSON -> "兼容穿透"
+    }
+
+    private fun renderStrategyList() {
+        val container = binding.layoutStrategyList
+        container.removeAllViews()
+        AuthStrategyMode.entries.forEach { mode ->
+            val row = ItemStrategyBinding.inflate(layoutInflater, container, false)
+            val active = currentConfig.strategyMode == mode
+            row.tvStrategyTitle.text = strategyTitle(mode)
+            row.tvStrategyTitle.setTextColor(
+                ContextCompat.getColor(
+                    this,
+                    if (active) R.color.brand_primary else R.color.text_primary
+                )
+            )
+            row.tvStrategyDesc.text = strategyDesc(mode)
+            row.rbStrategy.isChecked = active
+            row.root.setOnClickListener {
+                currentConfig = currentConfig.copy(strategyMode = mode)
+                credentialStore.setStrategyMode(mode)
+                renderStrategyList()
+                refreshAccountSubtitle()
+                showToast(
+                    if (mode == AuthStrategyMode.AUTO) "已开启智能换方法"
+                    else "固定使用：${mode.shortTitle}"
+                )
+            }
+            container.addView(row.root)
+        }
+    }
+
+    // ==================== 事件绑定 ====================
 
     private fun setupListeners() {
         binding.btnLogin.setOnClickListener {
@@ -150,12 +296,14 @@ class MainActivity : AppCompatActivity() {
             val config = collectConfigFromUi()
             if (!config.hasCredentials) {
                 showToast("请先输入校园网账号和密码")
+                showPage(Page.ACCOUNT)
                 return@setOnClickListener
             }
             currentConfig = config
             credentialStore.saveConfig(config)
             CampusGuardService.resetCooldownAndCheck(this)
             refreshSavedAccountChips()
+            refreshAccountSubtitle()
             CampusWidgetProvider.refreshAllWidgets(this)
             runLogin(config)
         }
@@ -211,15 +359,18 @@ class MainActivity : AppCompatActivity() {
             credentialStore.saveConfig(config)
             CampusGuardService.resetCooldownAndCheck(this)
             refreshSavedAccountChips()
+            refreshAccountSubtitle()
             CampusWidgetProvider.refreshAllWidgets(this)
             logStore.append("[配置] 账号与加密密码已更新 (${config.username})。")
             refreshLogsView()
             showToast("凭据已加密保存")
         }
 
-        binding.btnAdvanced.setOnClickListener {
-            showAdvancedDialog()
-        }
+        binding.btnAdvSave.setOnClickListener { saveAdvancedSettings() }
+
+        binding.btnAdvReset.setOnClickListener { resetAdvancedSettings() }
+
+        binding.btnImportConfig.setOnClickListener { importDesktopConfig() }
 
         binding.btnCopyLogs.setOnClickListener {
             val text = logStore.getFormattedText()
@@ -238,6 +389,84 @@ class MainActivity : AppCompatActivity() {
             showToast("日志已清空")
         }
     }
+
+    // ==================== 高级网关（三级页） ====================
+
+    private fun saveAdvancedSettings() {
+        val regexStr = binding.etAdvRegex.text?.toString()?.trim().orEmpty()
+        if (regexStr.isNotEmpty()) {
+            try {
+                Regex(regexStr)
+            } catch (_: Exception) {
+                showToast("正则表达式语法无效，未保存")
+                return
+            }
+        }
+        val host = binding.etAdvHost.text?.toString()?.trim().orEmpty()
+            .ifEmpty { AppConfig.DEFAULT_PORTAL_HOST }
+        val port = binding.etAdvPort.text?.toString()?.trim()
+            ?.toIntOrNull()
+            ?.takeIf { it in 1..65535 }
+            ?: AppConfig.DEFAULT_PORTAL_PORT
+        val mac = binding.etAdvMac.text?.toString()?.trim().orEmpty()
+
+        currentConfig = collectConfigFromUi().copy(
+            allowedPortalRegex = regexStr.ifEmpty { AppConfig.DEFAULT_ALLOWED_PORTAL_REGEX },
+            defaultPortalHost = host,
+            defaultPortalPort = port,
+            fallbackMac = mac
+        )
+        credentialStore.saveConfig(currentConfig, rememberAccount = currentConfig.hasCredentials)
+        logStore.append("[配置] 高级网关参数已保存 ($host:$port)。")
+        refreshLogsView()
+        fillAdvancedFields()
+        refreshAccountSubtitle()
+        showToast("高级设置已保存")
+    }
+
+    private fun resetAdvancedSettings() {
+        currentConfig = collectConfigFromUi().copy(
+            allowedPortalRegex = AppConfig.DEFAULT_ALLOWED_PORTAL_REGEX,
+            defaultPortalHost = AppConfig.DEFAULT_PORTAL_HOST,
+            defaultPortalPort = AppConfig.DEFAULT_PORTAL_PORT,
+            fallbackMac = "",
+            cachedWlanAcName = AppConfig.DEFAULT_WLAN_AC_NAME,
+            cachedNasIp = AppConfig.DEFAULT_NAS_IP
+        )
+        credentialStore.saveConfig(currentConfig, rememberAccount = false)
+        fillAdvancedFields()
+        showToast("已恢复默认网关参数")
+    }
+
+    private fun importDesktopConfig() {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clipText = clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+        if (clipText.isNullOrBlank()) {
+            showToast("剪贴板为空，请先复制电脑端 config.json 内容")
+            return
+        }
+        try {
+            val (imported, hasPass) = credentialStore.importDesktopConfigJson(clipText)
+            currentConfig = imported
+            binding.etUsername.setText(imported.username)
+            if (hasPass) {
+                binding.etPassword.setText(imported.password)
+            }
+            fillAdvancedFields()
+            refreshSavedAccountChips()
+            refreshAccountSubtitle()
+            logStore.append("[配置] 已导入电脑端 config.json (${imported.username})。")
+            refreshLogsView()
+            showToast(
+                if (hasPass) "导入成功：账号、密码及网关正则已同步"
+                else "已导入账号「${imported.username}」与网关正则（电脑端密码为 DPAPI 密文，请补充输入一次密码）"
+            )
+        } catch (_: Exception) {
+            showToast("剪贴板内容不是有效的 config.json")
+        }
+    }
+
+    // ==================== 账号记忆 ====================
 
     private fun refreshSavedAccountChips() {
         val accounts = credentialStore.loadSavedAccounts()
@@ -266,6 +495,7 @@ class MainActivity : AppCompatActivity() {
                     binding.etPassword.setText(switched.password)
                     CampusGuardService.resetCooldownAndCheck(this@MainActivity)
                     refreshSavedAccountChips()
+                    refreshAccountSubtitle()
                     CampusWidgetProvider.refreshAllWidgets(this@MainActivity)
                     showToast("已切换账号：${switched.username}")
                 }
@@ -287,23 +517,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun setupStrategyChips() {
-        val group = binding.chipGroupStrategy
-        group.removeAllViews()
-        AuthStrategyMode.entries.forEach { mode ->
-            val chip = Chip(this).apply {
-                text = if (mode == AuthStrategyMode.AUTO) "智能自动" else "${mode.stepIndex}·${mode.shortTitle}"
-                isCheckable = true
-                isChecked = currentConfig.strategyMode == mode
-                setOnClickListener {
-                    currentConfig = currentConfig.copy(strategyMode = mode)
-                    credentialStore.setStrategyMode(mode)
-                    showToast(if (mode == AuthStrategyMode.AUTO) "已开启智能换方法" else "固定使用：${mode.shortTitle}")
-                }
-            }
-            group.addView(chip)
-        }
-    }
+    // ==================== 快捷磁贴 / 桌面微件 ====================
 
     private fun setupQuickAccessCard() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -357,6 +571,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ==================== 电池保活 ====================
+
     private fun refreshBatteryOptButton() {
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
         val ignoring = pm?.isIgnoringBatteryOptimizations(packageName) == true
@@ -379,6 +595,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
+    // ==================== 网络检测与认证 ====================
 
     private fun updateTelemetryTiles(rate: String, latency: String, speed: String, online: Boolean) {
         binding.tvMetricRate.text = rate
@@ -410,11 +628,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun formatWifiHeaderLine(status: NetworkStatus): String {
-        if (!status.hasWifi) return "Wi-Fi IP: 未连接"
-        val gwPart = status.gateway?.let { " · 网关 $it" }.orEmpty()
-        val speedPart = if (status.isOnline) " · ${status.summaryText}" else ""
-        val vpnPart = if (status.isVpnActive) " · 旁路VPN" else ""
-        return "IP: ${status.localIp}$gwPart$speedPart$vpnPart"
+        if (!status.hasWifi) return "未连接 Wi-Fi"
+        val ip = status.localIp ?: "--"
+        return "IP $ip · ${status.pillText}"
     }
 
     private fun runNetworkCheck(silent: Boolean, triggerAutoLoginIfNeeded: Boolean) {
@@ -446,7 +662,7 @@ class MainActivity : AppCompatActivity() {
                         )
                         CampusWidgetProvider.refreshAllWidgets(this@MainActivity)
                         applyStatus(
-                            badge = "未连 Wi-Fi",
+                            badge = "未连接 Wi-Fi",
                             bgRes = R.color.status_neutral_bg,
                             fgRes = R.color.status_neutral_fg,
                             detail = "请先连接到校园网 Wi-Fi，再点击一键认证。"
@@ -465,7 +681,7 @@ class MainActivity : AppCompatActivity() {
                         )
                         CampusWidgetProvider.refreshAllWidgets(this@MainActivity)
                         applyStatus(
-                            badge = "已在线",
+                            badge = "已连通校园网",
                             bgRes = R.color.status_online_bg,
                             fgRes = R.color.status_online_fg,
                             detail = "当前 Wi-Fi 已正常连通互联网（${status.summaryText}）。"
@@ -487,7 +703,7 @@ class MainActivity : AppCompatActivity() {
                             "检测到认证网关：$it，点击下方按钮即可一键认证。"
                         } ?: "当前 Wi-Fi 尚未放行外网，点击下方按钮尝试认证。"
                         applyStatus(
-                            badge = "待认证",
+                            badge = "校园网待认证",
                             bgRes = R.color.status_pending_bg,
                             fgRes = R.color.status_pending_fg,
                             detail = portalHint
@@ -566,6 +782,7 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
                 }
+                fillAdvancedFields()
                 refreshLogsView()
             } finally {
                 setBusy(false)
@@ -578,12 +795,9 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 val report = loginEngine.runDiagnostics(currentConfig)
+                binding.tvDiagResult.text = report.joinToString("\n\n")
                 refreshLogsView()
-                MaterialAlertDialogBuilder(this@MainActivity)
-                    .setTitle("网络全链路体检结果")
-                    .setMessage(report.joinToString("\n\n"))
-                    .setPositiveButton("知道了", null)
-                    .show()
+                showToast("全链路体检完成")
             } finally {
                 setBusy(false)
                 runNetworkCheck(silent = true, triggerAutoLoginIfNeeded = false)
@@ -591,96 +805,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showAdvancedDialog() {
-        val dialogBinding = DialogAdvancedSettingsBinding.inflate(LayoutInflater.from(this))
-        val macText = currentConfig.fallbackMac.ifBlank { "尚未缓存（首次成功抓包后自动记录）" }
-        dialogBinding.tvLearnedParams.text =
-            "自动学习缓存：\nMAC=$macText\nAC=${currentConfig.cachedWlanAcName} | NAS=${currentConfig.cachedNasIp}"
-
-        dialogBinding.etPortalRegex.setText(currentConfig.allowedPortalRegex)
-        dialogBinding.etDefaultHost.setText(currentConfig.defaultPortalHost)
-        dialogBinding.etDefaultPort.setText(currentConfig.defaultPortalPort.toString())
-        dialogBinding.etFallbackMac.setText(currentConfig.fallbackMac)
-
-        val dialog = MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.dialog_advanced_title)
-            .setView(dialogBinding.root)
-            .setPositiveButton(R.string.btn_confirm) { _, _ ->
-                val regexStr = dialogBinding.etPortalRegex.text?.toString()?.trim().orEmpty()
-                if (regexStr.isNotEmpty()) {
-                    try {
-                        Regex(regexStr)
-                    } catch (_: Exception) {
-                        showToast("正则表达式语法无效，未保存")
-                        return@setPositiveButton
-                    }
-                }
-                val host = dialogBinding.etDefaultHost.text?.toString()?.trim()
-                    .orEmpty()
-                    .ifEmpty { AppConfig.DEFAULT_PORTAL_HOST }
-                val port = dialogBinding.etDefaultPort.text?.toString()?.trim()
-                    ?.toIntOrNull()
-                    ?.takeIf { it in 1..65535 }
-                    ?: AppConfig.DEFAULT_PORTAL_PORT
-                val mac = dialogBinding.etFallbackMac.text?.toString()?.trim().orEmpty()
-
-                currentConfig = collectConfigFromUi().copy(
-                    allowedPortalRegex = regexStr.ifEmpty { AppConfig.DEFAULT_ALLOWED_PORTAL_REGEX },
-                    defaultPortalHost = host,
-                    defaultPortalPort = port,
-                    fallbackMac = mac
-                )
-                credentialStore.saveConfig(currentConfig, rememberAccount = currentConfig.hasCredentials)
-                logStore.append("[配置] 高级网关参数已保存 ($host:$port)。")
-                refreshLogsView()
-                showToast("高级设置已保存")
-            }
-            .setNeutralButton(R.string.btn_reset_default) { _, _ ->
-                currentConfig = collectConfigFromUi().copy(
-                    allowedPortalRegex = AppConfig.DEFAULT_ALLOWED_PORTAL_REGEX,
-                    defaultPortalHost = AppConfig.DEFAULT_PORTAL_HOST,
-                    defaultPortalPort = AppConfig.DEFAULT_PORTAL_PORT,
-                    fallbackMac = "",
-                    cachedWlanAcName = AppConfig.DEFAULT_WLAN_AC_NAME,
-                    cachedNasIp = AppConfig.DEFAULT_NAS_IP
-                )
-                credentialStore.saveConfig(currentConfig, rememberAccount = false)
-                showToast("已恢复默认网关参数")
-            }
-            .setNegativeButton(R.string.btn_cancel, null)
-            .create()
-
-        dialogBinding.btnImportConfig.setOnClickListener {
-            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val clipText = clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
-            if (clipText.isNullOrBlank()) {
-                showToast("剪贴板为空，请先复制电脑端 config.json 内容")
-                return@setOnClickListener
-            }
-            try {
-                val (imported, hasPass) = credentialStore.importDesktopConfigJson(clipText)
-                currentConfig = imported
-                binding.etUsername.setText(imported.username)
-                if (hasPass) {
-                    binding.etPassword.setText(imported.password)
-                }
-                dialogBinding.etPortalRegex.setText(imported.allowedPortalRegex)
-                refreshSavedAccountChips()
-                logStore.append("[配置] 已导入电脑端 config.json (${imported.username})。")
-                refreshLogsView()
-                dialog.dismiss()
-                if (hasPass) {
-                    showToast("导入成功：账号、密码及网关正则已同步")
-                } else {
-                    showToast("已导入账号「${imported.username}」与网关正则（电脑端密码为 DPAPI 密文，请补充输入一次密码）")
-                }
-            } catch (_: Exception) {
-                showToast("剪贴板内容不是有效的 config.json")
-            }
-        }
-
-        dialog.show()
-    }
+    // ==================== 状态渲染 ====================
 
     private fun setBusy(busy: Boolean, badgeText: String? = null, detail: String? = null) {
         isBusy = busy
@@ -704,10 +829,8 @@ class MainActivity : AppCompatActivity() {
         @ColorRes fgRes: Int,
         detail: String
     ) {
-        binding.tvStatusBadge.text = badge
-        binding.tvStatusBadge.backgroundTintList =
-            ColorStateList.valueOf(ContextCompat.getColor(this, bgRes))
-        binding.tvStatusBadge.setTextColor(ContextCompat.getColor(this, fgRes))
+        binding.tvHeroTitle.text = badge
+        binding.tvHeroTitle.setTextColor(ContextCompat.getColor(this, fgRes))
         binding.tvStatusDetail.text = detail
         binding.ivStatusIcon.setImageResource(
             if (bgRes == R.color.status_online_bg) R.drawable.ic_widget_wifi_on else R.drawable.ic_widget_wifi_off

@@ -46,4 +46,50 @@
     <string name="btn_confirm">确定</string>
     <string name="btn_cancel">取消</string>
     <string name="btn_reset_default">恢复默认</string>
+
+    <!-- ===== v4.2.0 分层界面（一级首页 / 二级账号与工具 / 三级高级网关） ===== -->
+    <string name="btn_back">返回</string>
+    <string name="nav_account_strategy">账号与认证策略</string>
+    <string name="nav_account_subtitle_default">凭据 · 智能自动换方法</string>
+    <string name="nav_service_tools">服务 · 工具 · 日志</string>
+    <string name="nav_tools_subtitle_on">在校守护中 · 微件 · 体检</string>
+    <string name="nav_tools_subtitle_off">离校已关闭 · 微件 · 体检</string>
+    <string name="nav_advanced">高级网关与电脑配置导入</string>
+    <string name="nav_advanced_subtitle">防钓鱼白名单 · 缓存 MAC · 导入 config.json</string>
+
+    <string name="status_detecting">正在检测…</string>
+    <string name="status_detail_idle">点击下方按钮立即检测并认证校园网。</string>
+    <string name="metric_rate">协商速率</string>
+    <string name="metric_latency">外网延迟</string>
+    <string name="metric_speed">实时网速</string>
+
+    <string name="section_credentials">校园网凭据</string>
+    <string name="section_strategy">连接方法选择</string>
+    <string name="section_shortcut">桌面与后台工具</string>
+    <string name="section_diagnostics">全链路网络体检</string>
+    <string name="section_learned_params">自动学习缓存参数</string>
+    <string name="badge_keystore">Keystore 加密已存</string>
+    <string name="btn_save_now">保存并立即生效</string>
+    <string name="btn_save_advanced">保存设置</string>
+    <string name="btn_start_diagnose">开始体检</string>
+    <string name="btn_add_widget_short">添加桌面微件\n2×1 原地直连</string>
+    <string name="btn_add_tile_short">下拉控制磁贴\n通知栏一键连</string>
+    <string name="diag_empty">点击「开始体检」逐项检测 Wi-Fi、网关、延迟与端口可达性。</string>
+
+    <string name="guard_title">自动联网服务</string>
+    <string name="guard_state_on">在校守护</string>
+    <string name="guard_state_off">离校已关</string>
+    <string name="guard_btn_on">开启服务</string>
+    <string name="guard_btn_off">关闭服务</string>
+    <string name="guard_subtitle_on">连上校园网自动无感认证 · 桌面小组件实时刷新</string>
+    <string name="guard_subtitle_off">后台服务已完全退出，不在学校时零驻留零耗电</string>
+
+    <string name="hint_default_host_short">默认网关 IP</string>
+    <string name="hint_default_port_short">端口</string>
+
+    <string name="strategy_auto_desc">优先最快方法，失败自动切换其余方法</string>
+    <string name="strategy_fast_desc">直接向网关提交认证，速度最快 (~185ms)</string>
+    <string name="strategy_prewarm_desc">预热 Cookie 后以浏览器身份提交</string>
+    <string name="strategy_bound_desc">锁定进程路由，双卡穿透自动换端口</string>
+    <string name="strategy_compat_desc">适配新版网关 JSON 接口格式</string>
 </resources>

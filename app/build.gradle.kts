@@ -11,8 +11,8 @@ android {
         applicationId = "com.campus.autologin"
         minSdk = 26
         targetSdk = 35
-        versionCode = 24
-        versionName = "4.3.8"
+        versionCode = 25
+        versionName = "4.3.9"
     }
 
     val releaseKeystorePath = System.getenv("RELEASE_KEYSTORE_PATH")?.trim().orEmpty()

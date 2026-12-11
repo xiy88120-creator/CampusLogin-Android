@@ -19,8 +19,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
@@ -282,7 +284,7 @@ class CampusLoginEngine(context: Context) {
         try {
             val result = authMutex.withLock {
             val startSample = wifiResolver.beginTrafficSample()
-            val (result, measuredLatencyMs) = performLoginLocked(config, sourceTag, maxAttempts, autoMode)
+            val (result, measuredLatencyMs) = runBoundedLogin(config, sourceTag, maxAttempts, autoMode)
             val costMs = System.currentTimeMillis() - startSample.timestampMs
 
             val isOk = result is LoginResult.Success || result is LoginResult.AlreadyOnline
@@ -346,6 +348,27 @@ class CampusLoginEngine(context: Context) {
         }
     }
 
+    /**
+     * 给整轮认证一个硬预算：网络抖动时单个方法可能长时间挂住，
+     * 旧版会让所有后续请求一直“合并”在当前任务上，看起来就是点了没反应。
+     */
+    private suspend fun runBoundedLogin(
+        config: AppConfig,
+        sourceTag: String,
+        maxAttempts: Int,
+        autoMode: Boolean
+    ): Pair<LoginResult, Int> {
+        return try {
+            withTimeout(LOGIN_TOTAL_BUDGET_MS) {
+                performLoginLocked(config, sourceTag, maxAttempts, autoMode)
+            }
+        } catch (_: TimeoutCancellationException) {
+            val seconds = LOGIN_TOTAL_BUDGET_MS / 1000
+            logStore.append("[$sourceTag] 本轮认证超过 ${seconds}s 仍未完成，已中止并释放排队请求。")
+            LoginResult.Failed("本轮认证超过 ${seconds}s 未完成，已自动中止；网络稳定后会自动重试。") to -1
+        }
+    }
+
     private suspend fun performLoginLocked(
         config: AppConfig,
         sourceTag: String,
@@ -404,7 +427,10 @@ class CampusLoginEngine(context: Context) {
             // 先看本地网关是否有门户端口（换校区后写死的公网网关常常整段不可达，
             // 若只按默认网关判断，就会一直卡在“网关未就绪”而不去试真正的本地门户）。
             val gatewayHost = wifi.gateway?.trim()?.takeIf { it.isNotEmpty() }
-            val gatewayPortalReachable = gatewayHost != null && listOf(80, 9090, 8080).any {
+            // 192.168.x 多为光猫/路由器刚下发的临时租约，此时“网关端口开着”不代表那是校园门户，
+            // 仍按租约未就绪等待，避免对光猫连发四种认证。
+            val campusLease = !wifi.ipv4.startsWith("192.168.")
+            val gatewayPortalReachable = campusLease && gatewayHost != null && listOf(80, 9090, 8080).any {
                 testTcpPort(wifi.network, gatewayHost, it, 700)
             }
             val defaultPortalReachable = gatewayPortalReachable ||
@@ -446,6 +472,11 @@ class CampusLoginEngine(context: Context) {
 
         outer@ for (round in 1..rounds) {
             for (method in methods) {
+                // 浮点/网络抖动可能让单个方法长时间挂住，超过预算不再启动新方法。
+                if (System.currentTimeMillis() - startMs > METHOD_SWITCH_BUDGET_MS && total > 0) {
+                    logStore.append("[$sourceTag] 已用 ${System.currentTimeMillis() - startMs}ms，停止启动新方法，先交还本轮结果。")
+                    break@outer
+                }
                 total++
                 val latestConfig = if (total == 1) config else credentialStore.loadConfig().copy(
                     username = config.username,
@@ -697,7 +728,8 @@ class CampusLoginEngine(context: Context) {
             // 没有抓到跳转时，优先把本地网关当作门户：换校区/换网段后写死的公网网关往往整段不可达。
             val gatewayPortal = wifi.gateway?.trim()?.takeIf { it.isNotEmpty() }
             var gatewaySwitched = false
-            if (gatewayPortal != null && gatewayPortal != portalHost) {
+            // 光猫/路由器临时租约下不要把网关当成校园门户，否则只会对着光猫反复失败。
+            if (gatewayPortal != null && gatewayPortal != portalHost && !wifi.ipv4.startsWith("192.168.")) {
                 val gwPort = listOf(80, 9090, 8080).firstOrNull {
                     testTcpPort(wifi.network, gatewayPortal, it, 800)
                 }
@@ -1267,6 +1299,8 @@ class CampusLoginEngine(context: Context) {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         private const val DEFAULT_MAX_ATTEMPTS = 3
         private const val RETRY_DELAY_MS = 1200L
+        private const val LOGIN_TOTAL_BUDGET_MS = 45_000L
+        private const val METHOD_SWITCH_BUDGET_MS = 30_000L
         private const val POST_LOGIN_VERIFY_DELAY_MS = 800L
         private val ERROR_REGEX = Regex(""""error"\s*:\s*"([^"]+)"""")
         private val META_REFRESH_REGEX = Regex(

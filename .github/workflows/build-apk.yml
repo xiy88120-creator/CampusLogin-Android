@@ -114,6 +114,7 @@ jobs:
           name: CampusLogin Android v${{ steps.app_version.outputs.version }}
           body: |
             由 GitHub Actions 自动构建的校园网无感快连安装包（当前构建类型：**${{ steps.app_version.outputs.build_label }}**）。
+            - **v4.3.8 门户自适应与 MAC 兜底**：认证门户优先从本地默认网关发现，内网/CGNAT 门户不再被白名单误杀；未缓存 MAC 时不再提交全零 MAC
             - **v4.3.7 透明毛玻璃与免打扰**：新增小组件经典/透明毛玻璃样式切换，保留原信息布局；新增断网免打扰独立设置页，支持跨天时段且不影响手动认证
             - **v4.3.6 稳定性修复**：合并相同认证请求，网关未就绪时停止无效策略重试，修复 DHCP 租约接力与成功后重复检测
             - **v4.3.5 正式 Release 签名支持**：新增 Gradle 正式签名配置、完善 R8 / ProGuard 规则，GitHub Actions 支持通过 Secrets 自动构建正式签名 Release APK（未配置 Secrets 时自动回退 Debug 包）

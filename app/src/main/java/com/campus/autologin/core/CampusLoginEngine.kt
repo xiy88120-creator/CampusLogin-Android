@@ -142,7 +142,7 @@ class CampusLoginEngine(context: Context) {
             val latencyMs = testOnlineLatency(wifi.network, config, allowedRegex)
             val online = latencyMs > 0
             val portalHost = if (!online) {
-                discoverPortalRedirectUrl(wifi.network, config, allowedRegex)?.let {
+                discoverPortalRedirectUrl(wifi.network, config, allowedRegex, wifi.gateway)?.let {
                     runCatching { Uri.parse(it).host }.getOrNull()
                 }
             } else {
@@ -222,7 +222,7 @@ class CampusLoginEngine(context: Context) {
         lines.add(step3)
         logStore.append("[体检] $step3")
 
-        val redirectUrl = discoverPortalRedirectUrl(wifi.network, config, allowedRegex)
+        val redirectUrl = discoverPortalRedirectUrl(wifi.network, config, allowedRegex, wifi.gateway)
         var targetHost = config.defaultPortalHost
         var targetPort = config.defaultPortalPort
         val step4 = if (!redirectUrl.isNullOrBlank()) {
@@ -234,7 +234,8 @@ class CampusLoginEngine(context: Context) {
             "4. 门禁重定向：已捕获 $targetHost:$targetPort，白名单=${if (trusted) "通过" else "拦截"}，MAC=$mac"
         } else {
             val cachedMac = config.fallbackMac.ifBlank { "未缓存" }
-            "4. 门禁重定向：未捕获跳转，将使用兜底网关 $targetHost:$targetPort（缓存 MAC=$cachedMac）"
+            val gwHint = wifi.gateway?.takeIf { it.isNotBlank() } ?: "无"
+            "4. 门禁重定向：未捕获跳转，将使用兜底网关 $targetHost:$targetPort（本地网关=$gwHint，缓存 MAC=$cachedMac）"
         }
         lines.add(step4)
         logStore.append("[体检] $step4")
@@ -375,7 +376,7 @@ class CampusLoginEngine(context: Context) {
         val vpnHint = if (wifi.isVpnActive) " [已旁路VPN]" else ""
         logStore.append("[$sourceTag] 开始检测 Wi-Fi (${wifi.ipv4})$vpnHint 联网状态...")
 
-        val preCheck = fastPreCheckOrCapture(wifi.network, config, allowedRegex)
+        val preCheck = fastPreCheckOrCapture(wifi.network, config, allowedRegex, wifi.gateway)
         if (preCheck is FastPreCheck.Online) {
             refreshAndroidConnectivity(wifi.network)
             logStore.append("[$sourceTag] 当前 Wi-Fi 已正常在线（${preCheck.latencyMs}ms），已同步系统状态。")
@@ -384,8 +385,14 @@ class CampusLoginEngine(context: Context) {
         val prefetchedRedirect = (preCheck as? FastPreCheck.Captive)?.redirectUrl
         if (needPortalWhitelistFallback) {
             val redirectHost = prefetchedRedirect?.let { runCatching { Uri.parse(it).host }.getOrNull() }.orEmpty()
-            if (redirectHost.isBlank() || !allowedRegex.matches(redirectHost)) {
-                logStore.append("[安全][$sourceTag] 后台无法读取 SSID 且未命中白名单校园网网关，已阻止自动认证。")
+            val gatewayHost = wifi.gateway?.trim().orEmpty()
+            val trustedGateway = redirectHost.isNotEmpty() && (
+                allowedRegex.matches(redirectHost) ||
+                    isLanOrCgnatHost(redirectHost) ||
+                    (gatewayHost.isNotEmpty() && redirectHost == gatewayHost)
+                )
+            if (!trustedGateway) {
+                logStore.append("[安全][$sourceTag] 后台无法读取 SSID 且未命中校园网网关，已阻止自动认证。")
                 return LoginResult.UntrustedWifi("") to -1
             }
             logStore.append("[安全][$sourceTag] 后台无法读取 SSID，已通过白名单网关 $redirectHost 验真放行。")
@@ -393,17 +400,27 @@ class CampusLoginEngine(context: Context) {
 
         // 自动模式下，未捕获门禁且默认网关不可达通常表示 DHCP/路由仍在收敛。
         // 此时直接等待下一次网络事件，避免四种策略对同一未就绪网关连续发包。
-        if (autoMode && prefetchedRedirect == null &&
-            !testTcpPort(wifi.network, config.defaultPortalHost, config.defaultPortalPort, 900)
-        ) {
-            val latestIp = wifiResolver.refreshIpv4(wifi.network) ?: wifi.ipv4
-            val result = if (latestIp.startsWith("192.168.")) {
-                LoginResult.PortalNotReadyBadDhcp(latestIp)
-            } else {
-                LoginResult.PortalNotReady(config.defaultPortalHost, config.defaultPortalPort)
+        if (autoMode && prefetchedRedirect == null) {
+            // 先看本地网关是否有门户端口（换校区后写死的公网网关常常整段不可达，
+            // 若只按默认网关判断，就会一直卡在“网关未就绪”而不去试真正的本地门户）。
+            val gatewayHost = wifi.gateway?.trim()?.takeIf { it.isNotEmpty() }
+            val gatewayPortalReachable = gatewayHost != null && listOf(80, 9090, 8080).any {
+                testTcpPort(wifi.network, gatewayHost, it, 700)
             }
-            logStore.append("[$sourceTag] ${result.shortStatus}，等待网络收敛；本轮不切换策略、不重复认证。")
-            return result to -1
+            val defaultPortalReachable = gatewayPortalReachable ||
+                testTcpPort(wifi.network, config.defaultPortalHost, config.defaultPortalPort, 900)
+            if (!defaultPortalReachable) {
+                val latestIp = wifiResolver.refreshIpv4(wifi.network) ?: wifi.ipv4
+                val result = if (latestIp.startsWith("192.168.")) {
+                    LoginResult.PortalNotReadyBadDhcp(latestIp)
+                } else {
+                    LoginResult.PortalNotReady(config.defaultPortalHost, config.defaultPortalPort)
+                }
+                logStore.append(
+                    "[$sourceTag] ${result.shortStatus}，默认网关与本地网关 ${gatewayHost ?: "无"} 均无认证端口，等待网络收敛；本轮不切换策略、不重复认证。"
+                )
+                return result to -1
+            }
         }
 
         var lastResult: LoginResult = LoginResult.PortalNotReady(
@@ -543,12 +560,13 @@ class CampusLoginEngine(context: Context) {
     private suspend fun fastPreCheckOrCapture(
         network: Network,
         config: AppConfig,
-        allowedRegex: Regex
+        allowedRegex: Regex,
+        gatewayHost: String? = null
     ): FastPreCheck {
         val outcome = CompletableDeferred<FastPreCheck>()
         val redirectJob = probeScope.launch {
             val captured = runCatching {
-                discoverPortalRedirectUrl(network, config, allowedRegex)
+                discoverPortalRedirectUrl(network, config, allowedRegex, gatewayHost)
             }.getOrNull()
             if (!captured.isNullOrBlank()) {
                 outcome.complete(FastPreCheck.Captive(captured))
@@ -640,12 +658,18 @@ class CampusLoginEngine(context: Context) {
         var portalHost = config.defaultPortalHost
         var portalPort = config.defaultPortalPort
 
-        val capturedRedirect = prefetchedRedirect ?: discoverPortalRedirectUrl(wifi.network, config, allowedRegex)
+        val capturedRedirect = prefetchedRedirect
+            ?: discoverPortalRedirectUrl(wifi.network, config, allowedRegex, wifi.gateway)
         val redirectUrl = if (!capturedRedirect.isNullOrBlank()) {
             val uri = Uri.parse(capturedRedirect)
             val scheme = uri.scheme?.lowercase().orEmpty()
             val host = uri.host.orEmpty()
-            if (scheme !in setOf("http", "https") || !allowedRegex.matches(host)) {
+            val lanGatewayHost = wifi.gateway?.trim().orEmpty()
+            // 公网域名必须命中白名单；本地网关与内网/CGNAT 门户按物理网段放行。
+            val trustedPortal = allowedRegex.matches(host) ||
+                isLanOrCgnatHost(host) ||
+                (lanGatewayHost.isNotEmpty() && host == lanGatewayHost)
+            if (scheme !in setOf("http", "https") || !trustedPortal) {
                 logStore.append("[$sourceTag] 【安全拦截】非白名单网关：$host")
                 return LoginResult.UntrustedPortal(host.ifEmpty { capturedRedirect }) to -1
             }
@@ -670,13 +694,43 @@ class CampusLoginEngine(context: Context) {
             }
             capturedRedirect
         } else {
-            val macStr = config.fallbackMac.ifBlank { FALLBACK_MAC }
+            // 没有抓到跳转时，优先把本地网关当作门户：换校区/换网段后写死的公网网关往往整段不可达。
+            val gatewayPortal = wifi.gateway?.trim()?.takeIf { it.isNotEmpty() }
+            var gatewaySwitched = false
+            if (gatewayPortal != null && gatewayPortal != portalHost) {
+                val gwPort = listOf(80, 9090, 8080).firstOrNull {
+                    testTcpPort(wifi.network, gatewayPortal, it, 800)
+                }
+                if (gwPort != null) {
+                    portalHost = gatewayPortal
+                    portalPort = gwPort
+                    gatewaySwitched = true
+                    if (attempt == 1) {
+                        logStore.append("[$sourceTag] 未捕获跳转，改用本地网关门户 $portalHost:$portalPort。")
+                    }
+                }
+            }
+            if (!gatewaySwitched && attempt == 1) {
+                logStore.append("[$sourceTag] 未捕获重定向，使用缓存参数直连 $portalHost:$portalPort（本地网关=${gatewayPortal ?: "无"}）。")
+            }
+
             val acName = config.cachedWlanAcName.ifBlank { AppConfig.DEFAULT_WLAN_AC_NAME }
             val nasIp = config.cachedNasIp.ifBlank { AppConfig.DEFAULT_NAS_IP }
-            if (attempt == 1) {
-                logStore.append("[$sourceTag] 未捕获重定向，使用缓存参数直连 $portalHost:$portalPort。")
+            val macStr = config.fallbackMac.trim()
+            if (attempt == 1 && macStr.isEmpty()) {
+                logStore.append(
+                    "[$sourceTag] 本机 MAC 未缓存（可能是系统随机 MAC），本次不带 usermac 提交；" +
+                        "若网关要求 MAC 绑定，请断开重连 Wi-Fi 触发一次门户跳转以学习真实 MAC。"
+                )
             }
-            "http://$portalHost:$portalPort/?wlanacname=$acName&nasip=$nasIp&userip=${wifi.ipv4}&usermac=$macStr&url=http://www.msftconnecttest.com/redirect"
+            buildString {
+                append("http://").append(portalHost).append(':').append(portalPort)
+                append("/?wlanacname=").append(acName)
+                append("&nasip=").append(nasIp)
+                append("&userip=").append(wifi.ipv4)
+                if (macStr.isNotEmpty()) append("&usermac=").append(macStr)
+                append("&url=http://www.msftconnecttest.com/redirect")
+            }
         }
 
         if (method == AuthStrategyMode.BOUND_RECONSTRUCT && !testTcpPort(wifi.network, portalHost, portalPort, 1200)) {
@@ -924,14 +978,30 @@ class CampusLoginEngine(context: Context) {
     private suspend fun discoverPortalRedirectUrl(
         network: Network,
         config: AppConfig,
-        allowedRegex: Regex
+        allowedRegex: Regex,
+        gatewayHost: String? = null
     ): String? {
+        val gw = gatewayHost?.trim()?.takeIf { it.isNotEmpty() }
+        if (gw != null) {
+            // 本地网关优先：换校区/换网段时认证门户通常就在默认网关上，
+            // 不依赖任何写死的公网 IP，也不必先等公网探针超时。
+            val gatewayProbes = listOf(
+                "http://$gw/",
+                "http://$gw:9090/",
+                "http://$gw:8080/"
+            )
+            firstNonNullParallel(gatewayProbes) { probeUrl ->
+                // 网关根路径只认真正的 302 跳转，避免把路由器首页里的普通链接当成门户。
+                probeRedirectOnce(network, probeUrl, 900, config, allowedRegex, gw, allowHtmlScan = false)
+            }?.let { return it }
+        }
+
         firstNonNullParallel(PORTAL_DISCOVERY_PROBES) { probeUrl ->
-            probeRedirectOnce(network, probeUrl, 900, config, allowedRegex)
+            probeRedirectOnce(network, probeUrl, 900, config, allowedRegex, gw)
         }?.let { return it }
 
         return firstNonNullParallel(PORTAL_FALLBACK_PROBES) { probeUrl ->
-            probeRedirectOnce(network, probeUrl, 1000, config, allowedRegex)
+            probeRedirectOnce(network, probeUrl, 1000, config, allowedRegex, gw)
         }
     }
 
@@ -967,19 +1037,21 @@ class CampusLoginEngine(context: Context) {
         probeUrl: String,
         timeoutMs: Int,
         config: AppConfig,
-        allowedRegex: Regex
+        allowedRegex: Regex,
+        gatewayHost: String? = null,
+        allowHtmlScan: Boolean = true
     ): String? {
         var conn: HttpURLConnection? = null
         return try {
             conn = openWifiHttpConnection(network, probeUrl, "GET", timeoutMs)
             val code = conn.responseCode
             val loc = conn.getHeaderField("Location")
-            if (isPortalRedirect(loc, config, allowedRegex)) {
+            if (isPortalRedirect(loc, config, allowedRegex, gatewayHost)) {
                 return loc
             }
-            if (code in 200..399) {
+            if (allowHtmlScan && code in 200..399) {
                 val html = readSnippet(conn, 8192)
-                extractRedirectFromHtml(html, config, allowedRegex)
+                extractRedirectFromHtml(html, config, allowedRegex, gatewayHost)
             } else {
                 null
             }
@@ -1006,7 +1078,8 @@ class CampusLoginEngine(context: Context) {
     private fun extractRedirectFromHtml(
         html: String,
         config: AppConfig,
-        allowedRegex: Regex
+        allowedRegex: Regex,
+        gatewayHost: String? = null
     ): String? {
         if (html.isBlank()) return null
         val candidates = sequence {
@@ -1021,18 +1094,18 @@ class CampusLoginEngine(context: Context) {
             }
         }
         return candidates.firstOrNull { url ->
-            isPortalRedirect(url, config, allowedRegex)
+            isPortalRedirect(url, config, allowedRegex, gatewayHost)
         }
     }
 
     private fun isPortalRedirect(
         location: String?,
         config: AppConfig,
-        allowedRegex: Regex
+        allowedRegex: Regex,
+        gatewayHost: String? = null
     ): Boolean {
         if (location.isNullOrBlank()) return false
-        if (location.contains("219.148.210.33") ||
-            location.contains(config.defaultPortalHost) ||
+        if (location.contains(config.defaultPortalHost) ||
             location.contains(":9090") ||
             location.contains(":${config.defaultPortalPort}") ||
             location.contains("/web") ||
@@ -1041,7 +1114,29 @@ class CampusLoginEngine(context: Context) {
             return true
         }
         val host = runCatching { Uri.parse(location).host }.getOrNull().orEmpty()
-        return host.isNotEmpty() && allowedRegex.matches(host)
+        if (host.isEmpty()) return false
+        // 公网域名仍必须命中白名单，防止被伪造门户钓鱼。
+        if (allowedRegex.matches(host)) return true
+        // 本地网关与内网/CGNAT 地址是校园/运营商门户的正常落点，
+        // 不能因为不在写死的白名单里就把真实门户丢掉（旧版会因此一直连不上）。
+        return isLanOrCgnatHost(host) || (gatewayHost != null && host == gatewayHost.trim())
+    }
+
+    /** 判断是否为内网或运营商级 NAT 地址（校园网常见 10.x / 172.16-31.x / 192.168.x / 100.64-127.x）。 */
+    private fun isLanOrCgnatHost(host: String): Boolean {
+        val parts = host.split(".")
+        if (parts.size != 4) return false
+        val a = parts[0].toIntOrNull() ?: return false
+        val b = parts[1].toIntOrNull() ?: return false
+        return when {
+            a == 10 -> true
+            a == 127 -> true
+            a == 192 && b == 168 -> true
+            a == 172 && b in 16..31 -> true
+            a == 100 && b in 64..127 -> true
+            a == 169 && b == 254 -> true
+            else -> false
+        }
     }
 
     private fun sendDirectPost(
@@ -1173,7 +1268,6 @@ class CampusLoginEngine(context: Context) {
         private const val DEFAULT_MAX_ATTEMPTS = 3
         private const val RETRY_DELAY_MS = 1200L
         private const val POST_LOGIN_VERIFY_DELAY_MS = 800L
-        private const val FALLBACK_MAC = "00:00:00:00:00:00"
         private val ERROR_REGEX = Regex(""""error"\s*:\s*"([^"]+)"""")
         private val META_REFRESH_REGEX = Regex(
             """http-equiv\s*=\s*["']?refresh["']?[^>]*content\s*=\s*["'][^"']*url\s*=\s*([^"'\s>]+)""",

@@ -559,7 +559,8 @@ class WifiNetworkResolver(context: Context) {
 
     fun reportConnectivityRestored(network: Network) {
         try {
-            connectivityManager.reportNetworkConnectivity(network, false)
+            // 只上报“已连通”。先报 false 会把系统的 VALIDATED 清掉，
+            // 图标闪“无互联网”，还会让服务里的 isValidated 判断反复误触发。
             connectivityManager.reportNetworkConnectivity(network, true)
         } catch (_: Exception) {
         }

@@ -7,6 +7,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.os.Build
+import android.os.Process
 import android.graphics.Color
 import android.widget.RemoteViews
 import android.widget.Toast
@@ -22,6 +24,7 @@ import com.campus.autologin.data.WidgetBadgeStyle
 import com.campus.autologin.service.CampusGuardService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 
 /**
@@ -55,6 +58,9 @@ class CampusWidgetProvider : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         if (intent.action == ACTION_WIDGET_TAP) {
+            // receiver 是 exported 的，只接受本应用自己的 PendingIntent 触发，
+            // 避免任意第三方应用发同 action 广播来反复触发认证。
+            if (Build.VERSION.SDK_INT >= 34 && sentFromUid != Process.myUid()) return
             handleWidgetTapInPlace(context)
         }
     }
@@ -90,10 +96,14 @@ class CampusWidgetProvider : AppWidgetProvider() {
             val pendingResult = goAsync()
             CampusApp.applicationScope.launch {
                 try {
-                    val result = CampusLoginEngine(appCtx).login(
-                        config = config,
-                        sourceTag = "桌面小组件"
-                    )
+                    // 广播接收器只有 10 秒窗口，这里必须限时，不能跑满整轮自愈预算。
+                    val result = withTimeoutOrNull(8_000L) {
+                        CampusLoginEngine(appCtx).login(
+                            config = config,
+                            sourceTag = "桌面小组件",
+                            maxAttempts = 1
+                        )
+                    } ?: LoginResult.Error("广播超时，请点开应用连接")
                     val last = store.loadLastResult()
                     val toastMsg = if (last.isConnected) {
                         val method = AuthStrategyMode.fromId(last.lastSuccessMethodId)
@@ -252,7 +262,11 @@ class CampusWidgetProvider : AppWidgetProvider() {
             } else {
                 Color.argb(190, 28, 28, 30)
             }
-            views.setTextColor(R.id.tvWidgetStatus, primary)
+            // 未连接时保留调用方给的状态色（“待认证”是警示色），
+            // 全强制成黑/白会在浅色壁纸上糊成一片。
+            if (connected) {
+                views.setTextColor(R.id.tvWidgetStatus, primary)
+            }
             views.setTextColor(R.id.tvWidgetSpeed, secondary)
         }
 

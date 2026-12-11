@@ -9,8 +9,10 @@ import android.widget.Toast
 import com.campus.autologin.R
 import com.campus.autologin.core.CampusLoginEngine
 import com.campus.autologin.core.LoginResult
+import com.campus.autologin.data.LogStore
 import com.campus.autologin.data.SecureCredentialStore
 import com.campus.autologin.ui.MainActivity
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,7 +25,16 @@ import kotlinx.coroutines.launch
  */
 class CampusLoginTileService : TileService() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, error ->
+            runCatching { isRunning = false }
+            runCatching {
+                LogStore(applicationContext).append(
+                    "[磁贴] 异常已拦截：${error.javaClass.simpleName}: ${error.message}"
+                )
+            }
+        }
+    )
     private var inspectJob: Job? = null
 
     @Volatile

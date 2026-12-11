@@ -6,8 +6,10 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import com.campus.autologin.data.LogStore
 import com.campus.autologin.service.CampusGuardService
 import com.campus.autologin.widget.CampusWidgetProvider
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -21,6 +23,7 @@ class CampusApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        appContextRef = this
         registerPassiveWifiWidgetSync()
         CampusGuardService.syncGuardState(this)
     }
@@ -64,6 +67,18 @@ class CampusApp : Application() {
     }
 
     companion object {
-        val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private var appContextRef: Context? = null
+
+        val applicationScope = CoroutineScope(
+            SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, error ->
+                runCatching {
+                    appContextRef?.let { ctx ->
+                        LogStore(ctx).append(
+                            "[应用] 异常已拦截：${error.javaClass.simpleName}: ${error.message}"
+                        )
+                    }
+                }
+            }
+        )
     }
 }

@@ -28,11 +28,13 @@ import com.campus.autologin.core.CampusLoginEngine
 import com.campus.autologin.core.LoginResult
 import com.campus.autologin.core.WifiNetworkResolver
 import com.campus.autologin.data.AppConfig
+import com.campus.autologin.data.LogStore
 import com.campus.autologin.data.AuthStrategyMode
 import com.campus.autologin.data.SecureCredentialStore
 import com.campus.autologin.data.WidgetBadgeStyle
 import com.campus.autologin.ui.MainActivity
 import com.campus.autologin.widget.CampusWidgetProvider
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -51,10 +53,19 @@ import kotlinx.coroutines.withContext
  */
 class CampusGuardService : Service() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, error ->
+            runCatching {
+                LogStore(applicationContext).append(
+                    "[服务] 协程异常已拦截：${error.javaClass.simpleName}: ${error.message}"
+                )
+            }
+        }
+    )
     private lateinit var store: SecureCredentialStore
     private lateinit var resolver: WifiNetworkResolver
     private lateinit var engine: CampusLoginEngine
+    private lateinit var logStore: LogStore
 
     private var wifiCallbackRegistered = false
     private var screenReceiverRegistered = false
@@ -64,6 +75,7 @@ class CampusGuardService : Service() {
     private var directLoginJob: Job? = null
     private var delayedHealJob: Job? = null
     private var lastManualRejoinNotifyMs = 0L
+    private var quietEndJob: Job? = null
 
     @Volatile
     private var pendingWifiRecheck: Boolean = false
@@ -160,6 +172,7 @@ class CampusGuardService : Service() {
         store = SecureCredentialStore(applicationContext)
         resolver = WifiNetworkResolver(applicationContext)
         engine = CampusLoginEngine(applicationContext)
+        logStore = LogStore(applicationContext)
 
         ensureNotificationChannel()
         startForegroundSafely("校园网无感自动守护运行中")
@@ -319,6 +332,7 @@ class CampusGuardService : Service() {
             }
 
             if (isInQuietHours(config)) {
+                scheduleQuietHoursEndCheck(config)
                 updateForegroundNotification("断网免打扰中 · ${formatMinutes(config.quietEndMinutes)} 前暂停自动认证")
                 store.updateLastResult(
                     statusLabel = "免打扰中",
@@ -333,6 +347,26 @@ class CampusGuardService : Service() {
             }
 
             triggerAutoAuthLocked(snap.ipv4, forceBypassCooldown, tag)
+        }
+    }
+
+    /**
+     * 免打扰期间起点一个一次性定时：到时间点（或跨天后）主动核一次，
+     * 否则 07:00 结束后只要没有新的网络事件，就会一直停在未认证状态。
+     */
+    private fun scheduleQuietHoursEndCheck(config: AppConfig) {
+        if (quietEndJob?.isActive == true) return
+        val now = java.util.Calendar.getInstance()
+        val nowMinutes = now.get(java.util.Calendar.HOUR_OF_DAY) * 60 + now.get(java.util.Calendar.MINUTE)
+        var minutesUntilEnd = config.quietEndMinutes - nowMinutes
+        if (minutesUntilEnd <= 0) minutesUntilEnd += 24 * 60
+        val delayMs = (minutesUntilEnd.coerceAtLeast(1) * 60_000L) + 20_000L
+        quietEndJob = scope.launch {
+            delay(delayMs)
+            val latest = store.loadConfig()
+            if (!latest.autoGuardEnabled || latest.isQuietHoursNow()) return@launch
+            logStore.append("[服务] 免打扰时段已结束，主动复核一次校园网状态。")
+            onWifiEvent(triggerAutoAuth = true, forceBypassCooldown = true, tag = "免打扰结束")
         }
     }
 
@@ -359,6 +393,7 @@ class CampusGuardService : Service() {
             val config = store.loadConfig()
             if (!config.autoGuardEnabled || !config.hasCredentials) return@launch
             if (isInQuietHours(config)) {
+                scheduleQuietHoursEndCheck(config)
                 updateForegroundNotification("断网免打扰中 · ${formatMinutes(config.quietEndMinutes)} 前暂停自动认证")
                 return@launch
             }
@@ -830,6 +865,7 @@ class CampusGuardService : Service() {
 
     override fun onDestroy() {
         delayedHealJob?.cancel()
+        quietEndJob?.cancel()
         stopScreenTicker()
         unregisterScreenReceiver()
         unregisterWifiCallback()

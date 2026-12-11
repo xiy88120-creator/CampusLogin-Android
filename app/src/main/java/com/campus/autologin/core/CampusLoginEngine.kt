@@ -337,8 +337,13 @@ class CampusLoginEngine(context: Context) {
             sharedResult.complete(result)
             result
         } catch (error: Throwable) {
-            sharedResult.completeExceptionally(error)
-            throw error
+            // 认证链路上任何意外异常都不再向上抛：调用方（守护服务、磁贴、快捷接管、小组件）
+            // 都跑在各自的协程里，一旦抛出去就会直接崩进程。
+            val fallback = LoginResult.Error(error.message ?: error.javaClass.simpleName)
+            runCatching { logStore.append("[$sourceTag] 【异常】${error.javaClass.simpleName}: ${error.message}") }
+            runCatching { sharedResult.complete(fallback) }
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            fallback
         } finally {
             loginRequestMutex.withLock {
                 if (activeLogins[requestKey] === sharedResult) {
@@ -394,6 +399,7 @@ class CampusLoginEngine(context: Context) {
                     }
                     // 自愈轮只走最快的一条策略，避免对同一个未就绪网关反复发四种包。
                     outcome = performLoginLocked(config, sourceTag, maxAttempts = 1, autoMode = autoMode)
+                    if (outcome.first is LoginResult.Failed && isFatalFailure(outcome.first.detailMessage)) break
                 }
                 if (isNotReady(outcome.first) && renewRejected) {
                     logStore.append("[$sourceTag] 【链路自愈】系统拒绝了主动重连，需要手动开关一次 Wi-Fi 才能拿到新租约。")
@@ -619,8 +625,15 @@ class CampusLoginEngine(context: Context) {
         return lastResult to finalLatency
     }
 
-    private fun isFatalFailure(msg: String): Boolean =
-        msg.contains("密码有误") || msg.contains("欠费") || msg.contains("在线数已满") || msg.contains("设备数已满")
+    /** 这些原因换方法、换轮次都无解，继续发包只会把网关的防刷触发出来。 */
+    private fun isFatalFailure(msg: String): Boolean {
+        val keywords = listOf(
+            "密码", "欠费", "停机", "余额",
+            "终端数", "设备数", "在线数", "同时在线",
+            "拒绝", "Rejected", "校验 MAC", "MAC 未通过"
+        )
+        return keywords.any { msg.contains(it, ignoreCase = true) }
+    }
 
     private suspend fun executeSingleAttempt(
         wifi: WifiNetworkInfo,
@@ -759,9 +772,12 @@ class CampusLoginEngine(context: Context) {
             val host = uri.host.orEmpty()
             val lanGatewayHost = wifi.gateway?.trim().orEmpty()
             // 公网域名必须命中白名单；本地网关与内网/CGNAT 门户按物理网段放行。
+            // 内网地址不再无条件信任：必须是带门户特征的地址，
+            // 否则宿舍里任意一台 192.168.x 设备搭个假首页就能骗到账号密码。
+            val portalLikeUrl = looksLikePortalUrl(capturedRedirect)
             val trustedPortal = allowedRegex.matches(host) ||
-                isLanOrCgnatHost(host) ||
-                (lanGatewayHost.isNotEmpty() && host == lanGatewayHost)
+                (isLanOrCgnatHost(host) && portalLikeUrl) ||
+                (lanGatewayHost.isNotEmpty() && host == lanGatewayHost && portalLikeUrl)
             if (scheme !in setOf("http", "https") || !trustedPortal) {
                 logStore.append("[$sourceTag] 【安全拦截】非白名单网关：$host")
                 return LoginResult.UntrustedPortal(host.ifEmpty { capturedRedirect }) to -1
@@ -773,13 +789,15 @@ class CampusLoginEngine(context: Context) {
             val discoveredMac = uri.getQueryParameter("usermac")
             val discoveredAc = uri.getQueryParameter("wlanacname")
             val discoveredNas = uri.getQueryParameter("nasip")
-            credentialStore.cacheDiscoveredPortalParams(
-                userMac = discoveredMac,
-                wlanAcName = discoveredAc,
-                nasIp = discoveredNas,
-                portalHost = portalHost,
-                portalPort = portalPort
-            )
+            if (portalLikeUrl || allowedRegex.matches(host)) {
+                credentialStore.cacheDiscoveredPortalParams(
+                    userMac = discoveredMac,
+                    wlanAcName = discoveredAc,
+                    nasIp = discoveredNas,
+                    portalHost = portalHost,
+                    portalPort = portalPort
+                )
+            }
 
             if (attempt == 1) {
                 val macHint = discoveredMac?.let { " (已缓存 MAC: $it)" }.orEmpty()
@@ -795,13 +813,23 @@ class CampusLoginEngine(context: Context) {
                 val gwPort = listOf(80, 9090, 8080).firstOrNull {
                     testTcpPort(wifi.network, gatewayPortal, it, 800)
                 }
-                if (gwPort != null) {
+                // 端口开着不等于那是门户：先看一眼首页是不是登录页，
+                // 否则会把账号密码 POST 到路由器/光猫的管理页面上。
+                val gwLooksLikePortal = if (gwPort == null) false else runCatching {
+                    val probe = openWifiHttpConnection(wifi.network, "http://$gatewayPortal:$gwPort/", "GET", 1000)
+                    val body = readSnippet(probe, 4096)
+                    probe.disconnect()
+                    looksLikePortalPage(body)
+                }.getOrDefault(false)
+                if (gwPort != null && gwLooksLikePortal) {
                     portalHost = gatewayPortal
                     portalPort = gwPort
                     gatewaySwitched = true
                     if (attempt == 1) {
                         logStore.append("[$sourceTag] 未捕获跳转，改用本地网关门户 $portalHost:$portalPort。")
                     }
+                } else if (gwPort != null && attempt == 1) {
+                    logStore.append("[$sourceTag] 本地网关 $gatewayPortal:$gwPort 开着但不是登录页，仍按默认门户 $portalHost:$portalPort 提交。")
                 }
             }
             if (!gatewaySwitched && attempt == 1) {
@@ -958,6 +986,23 @@ class CampusLoginEngine(context: Context) {
         }
     }
 
+    /** 门户地址一般自带 AC/NAS/MAC 参数或 /web 路径。 */
+    private fun looksLikePortalUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val lower = url.lowercase()
+        return lower.contains("wlanacname") || lower.contains("usermac") ||
+            lower.contains("wlanuserip") || lower.contains("/web") || lower.contains("nasip")
+    }
+
+    /** 正文里出现这些字段，说明这是门禁登录页而不是真正的联网成功。 */
+    private fun looksLikePortalPage(body: String): Boolean {
+        if (body.isBlank()) return false
+        val lower = body.lowercase()
+        val markers = listOf("web-auth-user", "web-auth-password", "wlanacname", "usermac", "wlanuserip")
+        if (markers.any { lower.contains(it) }) return true
+        return lower.contains("<form") && (lower.contains("password") || lower.contains("登录"))
+    }
+
     private fun needsHardwareMacHint(message: String): Boolean =
         message.contains("MAC") || message.contains("终端") || message.contains("拒绝")
 
@@ -1081,8 +1126,13 @@ class CampusLoginEngine(context: Context) {
                     return@firstNonNullParallel null
                 }
                 if (code in 200..299) {
-                    val snippet = readSnippet(conn, 2048)
+                    val snippet = readSnippet(conn, 4096)
                     if (extractRedirectFromHtml(snippet, config, allowedRegex) != null) {
+                        return@firstNonNullParallel null
+                    }
+                    // 有些门禁直接回 200 + 登录页，且表单 action 是相对路径，
+                    // 上面的“绝对链接”扫描会漏判成“已在线”，这里补一层正文特征。
+                    if (looksLikePortalPage(snippet)) {
                         return@firstNonNullParallel null
                     }
                 }

@@ -1246,6 +1246,8 @@ class MainActivity : AppCompatActivity() {
                     logStore.append("[检测] $summary")
                     refreshLogsView()
                 }
+            } catch (error: Throwable) {
+                binding.tvWifiIp.text = "检测异常：${error.message ?: error.javaClass.simpleName}"
             } finally {
                 if (!silent) setBusy(false)
             }
@@ -1311,6 +1313,13 @@ class MainActivity : AppCompatActivity() {
                 fillAdvancedFields()
                 refreshLogsView()
                 refreshQualityStats()
+            } catch (error: Throwable) {
+                applyStatus(
+                    badge = "异常",
+                    bgRes = R.color.status_error_bg,
+                    fgRes = R.color.status_error_fg,
+                    detail = "认证过程异常：${error.message ?: error.javaClass.simpleName}"
+                )
             } finally {
                 setBusy(false)
             }
@@ -1326,6 +1335,8 @@ class MainActivity : AppCompatActivity() {
                 binding.tvDiagResult.text = report.joinToString("\n\n")
                 refreshLogsView()
                 showToast("全链路体检完成")
+            } catch (error: Throwable) {
+                binding.tvDiagResult.text = "体检过程异常：${error.message ?: error.javaClass.simpleName}"
             } finally {
                 setBusy(false)
                 runNetworkCheck(silent = true, triggerAutoLoginIfNeeded = false)

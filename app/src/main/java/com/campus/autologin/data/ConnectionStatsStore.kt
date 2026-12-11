@@ -32,27 +32,24 @@ class ConnectionStatsStore(context: Context) {
         Context.MODE_PRIVATE
     )
 
-    @Synchronized
-    fun orderedMethods(ssid: String): List<AuthStrategyMode> {
+    fun orderedMethods(ssid: String): List<AuthStrategyMode> = synchronized(LOCK) {
         val network = readRoot().optJSONObject(KEY_NETWORKS)?.optJSONObject(networkKey(ssid))
-        return AuthStrategyMode.orderedConcreteMethods.sortedWith(
+        AuthStrategyMode.orderedConcreteMethods.sortedWith(
             compareByDescending<AuthStrategyMode> { methodScore(network?.optJSONObject(it.id)) }
                 .thenBy { it.stepIndex }
         )
     }
 
-    @Synchronized
-    fun recordMethodAttempt(ssid: String, method: AuthStrategyMode) {
-        if (method == AuthStrategyMode.AUTO) return
+    fun recordMethodAttempt(ssid: String, method: AuthStrategyMode) = synchronized(LOCK) {
+        if (method == AuthStrategyMode.AUTO) return@synchronized
         val root = readRoot()
         val methodJson = methodJson(root, ssid, method)
         methodJson.put("a", methodJson.optInt("a") + 1)
         writeRoot(root)
     }
 
-    @Synchronized
-    fun recordMethodSuccess(ssid: String, method: AuthStrategyMode, costMs: Long) {
-        if (method == AuthStrategyMode.AUTO) return
+    fun recordMethodSuccess(ssid: String, method: AuthStrategyMode, costMs: Long) = synchronized(LOCK) {
+        if (method == AuthStrategyMode.AUTO) return@synchronized
         val root = readRoot()
         val methodJson = methodJson(root, ssid, method)
         methodJson.put("s", methodJson.optInt("s") + 1)
@@ -60,8 +57,7 @@ class ConnectionStatsStore(context: Context) {
         writeRoot(root)
     }
 
-    @Synchronized
-    fun recordLoginResult(success: Boolean, costMs: Long) {
+    fun recordLoginResult(success: Boolean, costMs: Long) = synchronized(LOCK) {
         val root = readRoot()
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
         if (root.optString("day") != today) {
@@ -79,8 +75,7 @@ class ConnectionStatsStore(context: Context) {
         writeRoot(root)
     }
 
-    @Synchronized
-    fun snapshot(): QualityStatsSnapshot {
+    fun snapshot(): QualityStatsSnapshot = synchronized(LOCK) {
         val root = readRoot()
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
         val isToday = root.optString("day") == today
@@ -101,7 +96,7 @@ class ConnectionStatsStore(context: Context) {
                 }
             }
         }
-        return QualityStatsSnapshot(
+        QualityStatsSnapshot(
             todayAttempts = if (isToday) root.optInt("todayAttempts") else 0,
             todaySuccesses = if (isToday) root.optInt("todaySuccesses") else 0,
             totalAttempts = root.optInt("totalAttempts"),
@@ -138,12 +133,15 @@ class ConnectionStatsStore(context: Context) {
     }.getOrElse { JSONObject() }
 
     private fun writeRoot(root: JSONObject) {
-        prefs.edit().putString(KEY_DATA, root.toString()).apply()
+        // 与 LogStore 同样的问题：每个组件各 new 一个实例，实例锁管不住并发，
+        // apply 又是异步写，前后两次读改写会互相覆盖，策略学习数据会莫名倒退。
+        prefs.edit().putString(KEY_DATA, root.toString()).commit()
     }
 
     private fun networkKey(ssid: String): String = ssid.trim().ifEmpty { "unknown" }
 
     companion object {
+        private val LOCK = Any()
         private const val PREFS_NAME = "campus_connection_quality"
         private const val KEY_DATA = "stats"
         private const val KEY_NETWORKS = "networks"

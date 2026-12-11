@@ -75,7 +75,15 @@ class CampusLoginTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        if (isRunning) return
+        if (isRunning) {
+            // 一轮认证最长 60 秒，期间连点磁贴以前完全没反应，看起来像坏了。
+            Toast.makeText(
+                applicationContext,
+                "正在认证中，请稍候…",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
         inspectJob?.cancel()
 
         val store = SecureCredentialStore(applicationContext)

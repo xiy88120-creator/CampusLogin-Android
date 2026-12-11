@@ -18,6 +18,7 @@ import com.campus.autologin.R
 import com.campus.autologin.core.CampusLoginEngine
 import com.campus.autologin.core.LoginResult
 import com.campus.autologin.core.WifiNetworkResolver
+import com.campus.autologin.core.isEffectivelyOnline
 import com.campus.autologin.data.AuthStrategyMode
 import com.campus.autologin.data.SecureCredentialStore
 import com.campus.autologin.data.WidgetBadgeStyle
@@ -187,13 +188,16 @@ class CampusWidgetProvider : AppWidgetProvider() {
         }
 
         fun syncFromLocalSnapshot(context: Context) {
+            // 认证途中的状态由认证流程自己收尾，这里拿系统标记去覆盖只会把
+            // “连接中/已连接”翻回“待认证”，桌面跟着一跳一跳的。
+            if (CampusLoginEngine.isLoginInFlight) return
             val resolver = WifiNetworkResolver(context)
             val store = SecureCredentialStore(context)
             val snapshot = resolver.inspectLocalWifiSnapshot()
             val last = store.loadLastResult()
 
             when {
-                snapshot.hasWifi && snapshot.isValidated -> {
+                snapshot.isEffectivelyOnline(last) -> {
                     val pill = if (snapshot.linkSpeedMbps > 0) "${snapshot.linkSpeedMbps}M" else "在线"
                     val keepRecentSpeed = last.isConnected &&
                         (System.currentTimeMillis() - last.updatedAtMillis) < 15_000L

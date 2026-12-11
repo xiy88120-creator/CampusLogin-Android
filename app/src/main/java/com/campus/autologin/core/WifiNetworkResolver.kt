@@ -13,6 +13,7 @@ import android.net.wifi.WifiManager
 import android.location.LocationManager
 import android.os.Build
 import android.provider.Settings
+import com.campus.autologin.data.LastResultState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -24,8 +25,28 @@ data class LocalWifiSnapshot(
     val hasWifi: Boolean,
     val ipv4: String?,
     val isValidated: Boolean,
-    val linkSpeedMbps: Int
+    val linkSpeedMbps: Int,
+    val isCaptive: Boolean = false
 )
+
+/**
+ * 判断“实际上已经在校园网上”。
+ *
+ * 校园网是门禁（captive）认证，系统自带的探测被劫持后往往永远不置 VALIDATED，
+ * 如果只用 isValidated 判断，小组件会在「已连接 / 待认证」之间来回跳，守护服务也会
+ * 一遍遍重跑认证、屏幕上闪「自动连接...」。所以这里补一条：系统没有明确报门禁时，
+ * 以“我们刚刚确实认证成功过”为准。
+ */
+fun LocalWifiSnapshot.isEffectivelyOnline(
+    last: LastResultState,
+    graceMs: Long = 90_000L,
+    nowMs: Long = System.currentTimeMillis()
+): Boolean {
+    if (!hasWifi) return false
+    if (isValidated) return true
+    if (isCaptive) return false
+    return last.isConnected && nowMs - last.updatedAtMillis <= graceMs
+}
 
 data class TrafficSampleStart(
     val rxBytes: Long,
@@ -251,12 +272,14 @@ class WifiNetworkResolver(context: Context) {
         )
         val caps = connectivityManager.getNetworkCapabilities(match.first)
         val validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        val captive = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) == true
         val radio = resolveRadioMetrics(caps)
         return LocalWifiSnapshot(
             hasWifi = true,
             ipv4 = match.second,
             isValidated = validated,
-            linkSpeedMbps = radio.linkSpeedMbps
+            linkSpeedMbps = radio.linkSpeedMbps,
+            isCaptive = captive
         )
     }
 

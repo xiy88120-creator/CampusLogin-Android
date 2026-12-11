@@ -39,10 +39,13 @@ class WifiAutoJobService : JobService() {
                 }
             } catch (_: Exception) {
             } finally {
-                if (SecureCredentialStore(applicationContext).loadConfig().autoGuardEnabled) {
-                    schedule(applicationContext)
+                // 这两个调用一旦抛出来就是 JobService 崩溃，兜住比崩掉强。
+                runCatching {
+                    if (SecureCredentialStore(applicationContext).loadConfig().autoGuardEnabled) {
+                        schedule(applicationContext)
+                    }
                 }
-                jobFinished(params, false)
+                runCatching { jobFinished(params, false) }
             }
         }
         return true

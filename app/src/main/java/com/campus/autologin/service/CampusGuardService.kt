@@ -27,6 +27,7 @@ import com.campus.autologin.R
 import com.campus.autologin.core.CampusLoginEngine
 import com.campus.autologin.core.LoginResult
 import com.campus.autologin.core.WifiNetworkResolver
+import com.campus.autologin.core.isEffectivelyOnline
 import com.campus.autologin.data.AppConfig
 import com.campus.autologin.data.LogStore
 import com.campus.autologin.data.AuthStrategyMode
@@ -94,6 +95,10 @@ class CampusGuardService : Service() {
 
     @Volatile
     private var lastCaptiveFlag: Boolean = false
+
+    /** 认证进行中又来了手动点击：只排一次队，本轮结束后自动补跑。 */
+    @Volatile
+    private var pendingDirectRecheck = false
 
     private val wifiCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -255,7 +260,27 @@ class CampusGuardService : Service() {
         showToast: Boolean,
         captivePortal: CaptivePortal?
     ) {
-        if (directLoginJob?.isActive == true) return
+        val running = directLoginJob
+        if (running?.isActive == true) {
+            // 以前这里直接 return：一轮认证最长可跑 60 秒，用户在小组件/磁贴/门禁弹窗上
+            // 连点好几次都毫无反应，看起来就是“点了没用”。现在给一句反馈，
+            // 并在本轮结束后自动补跑一次（只排一次队，不会无限叠加）。
+            pendingDirectRecheck = true
+            logStore.append("[$sourceTag] 已有认证正在执行，本次点击已排队，本轮结束后自动重试。")
+            if (showToast) {
+                scope.launch { showMainToast("正在认证中，本轮结束后自动重试…") }
+            }
+            scope.launch {
+                running.join()
+                if (!pendingDirectRecheck) return@launch
+                pendingDirectRecheck = false
+                if (directLoginJob?.isActive == true) return@launch
+                logStore.append("[$sourceTag] 上一轮认证已结束，开始执行排队中的点击。")
+                handleDirectLoginCommand("$sourceTag-排队", showToast, null)
+            }
+            return
+        }
+        pendingDirectRecheck = false
         directLoginJob = scope.launch {
             val config = store.loadConfig()
             if (!config.hasCredentials) {
@@ -325,9 +350,16 @@ class CampusGuardService : Service() {
                 return@launch
             }
 
-            if (snap.isValidated) {
+            // 校园网是门禁认证，系统自带探测被劫持后通常永远不置 VALIDATED；
+            // 只看 isValidated 会在一轮认证成功后又被判定成“待认证”，反复重跑认证。
+            if (snap.isEffectivelyOnline(store.loadLastResult())) {
                 refreshWidgetTelemetryOnce(measureLatency = true)
                 updateForegroundNotification("校园网守护中 · 已在线")
+                return@launch
+            }
+
+            if (CampusLoginEngine.isLoginInFlight) {
+                logStore.append("[服务] 认证进行中，忽略本次网络事件（$tag）。")
                 return@launch
             }
 
@@ -693,6 +725,19 @@ class CampusGuardService : Service() {
                         triggerAutoAuthLocked(wifi.ipv4, forceBypassCooldown = false, tag = "巡检自愈")
                     }
                 }
+            } else if (prev.isConnected) {
+                // 系统没给 VALIDATED（门户网络很常见），但上一次探针确认过在线：
+                // 这里继续刷实时网速，别让小组件第二行一直冻在旧数字上。
+                // 每 6 拍仍会用 inspectNetwork 真正探一次，掉线会在 18 秒内翻回“待认证”。
+                store.updateLastResult(
+                    statusLabel = prev.statusLabel,
+                    isConnected = true,
+                    pillText = pill,
+                    badgeStyle = WidgetBadgeStyle.OK,
+                    speedText = liveSpeed,
+                    latencyText = prev.latencyText
+                )
+                CampusWidgetProvider.refreshAllWidgets(applicationContext)
             }
         }
     }

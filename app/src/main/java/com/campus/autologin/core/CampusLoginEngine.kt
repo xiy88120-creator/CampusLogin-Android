@@ -215,7 +215,8 @@ class CampusLoginEngine(context: Context) {
 
         val allowedRegex = compileAllowedRegex(config.allowedPortalRegex)
         val tcpRtt = probeTcp443Parallel(wifi.network)
-        val latencyMs = if (tcpRtt > 0) testOnlineLatency(wifi.network, config, allowedRegex, tcpRtt) else -1
+        // TCP 只当加速用：443 被掐但网页正常时，也要靠正文可核对的探针给出结论。
+        val latencyMs = testOnlineLatency(wifi.network, config, allowedRegex, tcpRtt)
         val step3 = when {
             latencyMs > 0 -> "3. 外网连通性：正常通畅（TCP 延迟 ${latencyMs}ms，无需认证）"
             tcpRtt > 0 -> "3. 外网连通性：TCP 443 可通，但 HTTP 被门禁拦截（待认证）"
@@ -281,6 +282,7 @@ class CampusLoginEngine(context: Context) {
             return@withContext sharedResult.await()
         }
 
+        sLoginInFlight = true
         try {
             val result = authMutex.withLock {
             val startSample = wifiResolver.beginTrafficSample()
@@ -345,6 +347,7 @@ class CampusLoginEngine(context: Context) {
             if (error is kotlinx.coroutines.CancellationException) throw error
             fallback
         } finally {
+            sLoginInFlight = false
             loginRequestMutex.withLock {
                 if (activeLogins[requestKey] === sharedResult) {
                     activeLogins.remove(requestKey)
@@ -477,10 +480,11 @@ class CampusLoginEngine(context: Context) {
         if (needPortalWhitelistFallback) {
             val redirectHost = prefetchedRedirect?.let { runCatching { Uri.parse(it).host }.getOrNull() }.orEmpty()
             val gatewayHost = wifi.gateway?.trim().orEmpty()
+            val portalLikeRedirect = looksLikePortalUrl(prefetchedRedirect)
             val trustedGateway = redirectHost.isNotEmpty() && (
                 allowedRegex.matches(redirectHost) ||
-                    isLanOrCgnatHost(redirectHost) ||
-                    (gatewayHost.isNotEmpty() && redirectHost == gatewayHost)
+                    (isLanOrCgnatHost(redirectHost) && portalLikeRedirect) ||
+                    (gatewayHost.isNotEmpty() && redirectHost == gatewayHost && portalLikeRedirect)
                 )
             if (!trustedGateway) {
                 logStore.append("[安全][$sourceTag] 后台无法读取 SSID 且未命中校园网网关，已阻止自动认证。")
@@ -652,6 +656,13 @@ class CampusLoginEngine(context: Context) {
         }
         return executeSingleAttemptInner(wifi, config, allowedRegex, sourceTag, attempt, totalAttempts, method, prefetchedRedirect)
     }
+
+    /** 一条连通性探针：要么期望 204 空响应，要么期望正文里出现固定文案。 */
+    private data class OnlineProbe(
+        val url: String,
+        val expectEmpty204: Boolean = false,
+        val expectedBody: String? = null
+    )
 
     private sealed interface FastPreCheck {
         data class Online(val latencyMs: Int) : FastPreCheck
@@ -902,10 +913,11 @@ class CampusLoginEngine(context: Context) {
             append("&remember-credentials=true")
             append("&redirect-url=").append(encodeForm(redirectUrl))
         }
+        val safeRedirect = redirectUrl.replace("\r", "").replace("\n", "")
         val cookieHeader = if (prewarmCookies.isNotBlank()) {
-            "$prewarmCookies; redirect-url=$redirectUrl"
+            "$prewarmCookies; redirect-url=$safeRedirect"
         } else {
-            "redirect-url=$redirectUrl"
+            "redirect-url=$safeRedirect"
         }
 
         return try {
@@ -1111,32 +1123,40 @@ class CampusLoginEngine(context: Context) {
         allowedRegex: Regex,
         knownTcpRtt: Int = -1
     ): Int {
-        val rtt = if (knownTcpRtt > 0) knownTcpRtt else probeTcp443Parallel(network)
-        if (rtt <= 0) {
-            return -1
-        }
+        // 以前这两步是串联的：TCP 443 打不通就直接判“没网”，连正文可核对的 HTTP 探针都不跑。
+        // 但有些校园网/运营商把到公共 DNS 的 443 直接掐掉（防 DoH），网页却完全正常，
+        // 结果就是 App 一直以为自己没网、反复认证。现在 TCP 只用来“加速”，不再是否决条件。
+        val tcpRtt = if (knownTcpRtt > 0) knownTcpRtt else probeTcp443Parallel(network)
+        val httpStartMs = System.currentTimeMillis()
 
-        val httpOk = firstNonNullParallel(ONLINE_HTTP_PROBES) { probeUrl ->
+        val httpOk = firstNonNullParallel(ONLINE_HTTP_PROBES) { probe ->
             var conn: HttpURLConnection? = null
             try {
-                conn = openWifiHttpConnection(network, probeUrl, "GET", 1000)
+                conn = openWifiHttpConnection(network, probe.url, "GET", 1200)
                 val code = conn.responseCode
                 val loc = conn.getHeaderField("Location")
                 if (isPortalRedirect(loc, config, allowedRegex)) {
                     return@firstNonNullParallel null
                 }
+                val body = if (code in 200..299) readSnippet(conn, 4096) else ""
                 if (code in 200..299) {
-                    val snippet = readSnippet(conn, 4096)
-                    if (extractRedirectFromHtml(snippet, config, allowedRegex) != null) {
+                    if (extractRedirectFromHtml(body, config, allowedRegex) != null) {
                         return@firstNonNullParallel null
                     }
                     // 有些门禁直接回 200 + 登录页，且表单 action 是相对路径，
                     // 上面的“绝对链接”扫描会漏判成“已在线”，这里补一层正文特征。
-                    if (looksLikePortalPage(snippet)) {
+                    if (looksLikePortalPage(body)) {
                         return@firstNonNullParallel null
                     }
                 }
-                true
+                // 只有内容能对上的探针才算“已放行”：门禁把 http 全劫持时，
+                // 回一个 200 空白页/拦截页不再被当成在线（浏览器说没网、App 说正常的根因）。
+                when {
+                    probe.expectEmpty204 -> if (code == 204 || (code == 200 && body.isBlank())) true else null
+                    probe.expectedBody != null ->
+                        if (code in 200..299 && body.contains(probe.expectedBody, ignoreCase = true)) true else null
+                    else -> if (code in 200..299) true else null
+                }
             } catch (_: Exception) {
                 null
             } finally {
@@ -1144,7 +1164,9 @@ class CampusLoginEngine(context: Context) {
             }
         } ?: false
 
-        return if (httpOk) rtt else -1
+        if (!httpOk) return -1
+        if (tcpRtt > 0) return tcpRtt
+        return (System.currentTimeMillis() - httpStartMs).toInt().coerceIn(1, 1500)
     }
 
     private suspend fun discoverPortalRedirectUrl(
@@ -1479,6 +1501,16 @@ class CampusLoginEngine(context: Context) {
         private val loginRequestMutex = Mutex()
         private val activeLogins = mutableMapOf<LoginRequestKey, CompletableDeferred<LoginResult>>()
         private val probeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        /**
+         * 是否正有一轮认证在跑。界面/小组件据此避免在认证途中把状态刷回“待认证”，
+         * 也避免认证中再叠一轮自动认证。
+         */
+        @Volatile
+        private var sLoginInFlight = false
+
+        val isLoginInFlight: Boolean
+            get() = sLoginInFlight
         private const val DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         private const val DEFAULT_MAX_ATTEMPTS = 3
@@ -1506,9 +1538,18 @@ class CampusLoginEngine(context: Context) {
         )
         private val ANY_HTTP_URL_REGEX = Regex("""https?://[^\s"'<>]+""")
 
+        /**
+         * 探活只放“内容可核对”的地址：generate_204 必须回 204（或 200 空体），
+         * Apple / 微软的连通性检测页必须回固定文案。纯 IP 探针只要回 200 就算通过，
+         * 被门禁劫持成拦截页时会误判成已在线，因此不再作为在线依据。
+         */
         private val ONLINE_HTTP_PROBES = listOf(
-            "http://223.5.5.5/",
-            "http://119.29.29.29/"
+            OnlineProbe("http://connect.rom.miui.com/generate_204", expectEmpty204 = true),
+            OnlineProbe("http://connectivitycheck.gstatic.com/generate_204", expectEmpty204 = true),
+            OnlineProbe("http://wifi.vivo.com.cn/generate_204", expectEmpty204 = true),
+            OnlineProbe("http://connectivitycheck.platform.hicloud.com/generate_204", expectEmpty204 = true),
+            OnlineProbe("http://captive.apple.com/hotspot-detect.html", expectedBody = "Success"),
+            OnlineProbe("http://www.msftconnecttest.com/connecttest.txt", expectedBody = "Microsoft Connect Test")
         )
 
         private val PORTAL_DISCOVERY_PROBES = listOf(

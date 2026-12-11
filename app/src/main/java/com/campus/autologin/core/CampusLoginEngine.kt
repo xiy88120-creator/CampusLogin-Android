@@ -362,19 +362,28 @@ class CampusLoginEngine(context: Context) {
             withTimeout(LOGIN_TOTAL_BUDGET_MS) {
                 var outcome = performLoginLocked(config, sourceTag, maxAttempts, autoMode)
                 var healRound = 0
+                val healLimit = if (autoMode) SELF_HEAL_MAX_ROUNDS else SELF_HEAL_MAX_ROUNDS_MANUAL
                 // 对应电脑端脚本的“链路自愈”：网关未就绪/临时租约时不是直接放弃，
                 // 而是隔几秒再看一次 IP，必要时主动请求 Wi-Fi 重新协商 DHCP。
-                while (healRound < SELF_HEAL_MAX_ROUNDS && isNotReady(outcome.first)) {
+                while (healRound < healLimit && isNotReady(outcome.first)) {
                     healRound++
+                    CampusWidgetProvider.showConnectingState(
+                        appContext,
+                        statusText = "等网就绪",
+                        pillText = "自愈 $healRound/$healLimit",
+                        detailText = "租约或网关未就绪，正在重新核验..."
+                    )
                     delay(SELF_HEAL_INTERVAL_MS)
                     val currentIp = wifiResolver.findActiveWifi(150L)?.ipv4 ?: "--"
                     logStore.append(
-                        "[$sourceTag] 【链路自愈】第 $healRound/$SELF_HEAL_MAX_ROUNDS 次：当前 IP=$currentIp，重新核验认证网关。"
+                        "[$sourceTag] 【链路自愈】第 $healRound/$healLimit 次：当前 IP=$currentIp，重新核验认证网关。"
                     )
-                    if (healRound % SELF_HEAL_RENEW_EVERY == 0 && currentIp.startsWith("192.168.")) {
+                    // 与电脑端一致：不论是光猫临时租约还是校园租约但网关无响应，都尝试重新协商一次。
+                    if (healRound % SELF_HEAL_RENEW_EVERY == 0) {
                         requestWifiRenew(appContext, sourceTag)
                     }
-                    outcome = performLoginLocked(config, sourceTag, maxAttempts, autoMode)
+                    // 自愈轮只走最快的一条策略，避免对同一个未就绪网关反复发四种包。
+                    outcome = performLoginLocked(config, sourceTag, maxAttempts = 1, autoMode = autoMode)
                 }
                 outcome
             }
@@ -1340,6 +1349,7 @@ class CampusLoginEngine(context: Context) {
         private const val LOGIN_TOTAL_BUDGET_MS = 60_000L
         private const val METHOD_SWITCH_BUDGET_MS = 30_000L
         private const val SELF_HEAL_MAX_ROUNDS = 8
+        private const val SELF_HEAL_MAX_ROUNDS_MANUAL = 3
         private const val SELF_HEAL_INTERVAL_MS = 2_500L
         private const val SELF_HEAL_RENEW_EVERY = 3
         private const val POST_LOGIN_VERIFY_DELAY_MS = 800L

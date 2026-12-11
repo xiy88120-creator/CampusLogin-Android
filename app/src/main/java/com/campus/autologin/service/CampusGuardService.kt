@@ -63,6 +63,7 @@ class CampusGuardService : Service() {
     private var autoAuthJob: Job? = null
     private var directLoginJob: Job? = null
     private var delayedHealJob: Job? = null
+    private var lastManualRejoinNotifyMs = 0L
 
     @Volatile
     private var pendingWifiRecheck: Boolean = false
@@ -475,6 +476,44 @@ class CampusGuardService : Service() {
                     return@launch
                 }
             }
+            // 等了 9.5 秒还没换到校园网地址：系统大概率不接受应用端主动重连，
+            // 这时只能请用户手动开关一次 Wi-Fi，通知里直接给入口。
+            if (wasTemporaryLease) {
+                notifyManualRejoin(previousIp ?: "--")
+            }
+        }
+    }
+
+    private fun notifyManualRejoin(localIp: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastManualRejoinNotifyMs < MANUAL_REJOIN_NOTIFY_INTERVAL_MS) return
+        lastManualRejoinNotifyMs = now
+
+        val settingsIntent = Intent(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                android.provider.Settings.Panel.ACTION_WIFI
+            } else {
+                android.provider.Settings.ACTION_WIFI_SETTINGS
+            }
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val rejoinIntent = PendingIntent.getActivity(
+            this,
+            24,
+            settingsIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_tile_wifi)
+            .setContentTitle("校园网还没换到正式地址")
+            .setContentText("当前 IP $localIp 属于路由器临时租约，点此重连 Wi-Fi 即可自动认证")
+            .setContentIntent(rejoinIntent)
+            .addAction(0, "打开 Wi-Fi 设置", rejoinIntent)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .build()
+        runCatching {
+            getSystemService(NotificationManager::class.java)
+                ?.notify(MANUAL_REJOIN_NOTIFICATION_ID, notification)
         }
     }
 
@@ -808,6 +847,8 @@ class CampusGuardService : Service() {
     companion object {
         private const val CHANNEL_ID = "campus_guard_silent_v1"
         private const val ALERT_CHANNEL_ID = "campus_guard_alerts_v1"
+        private const val MANUAL_REJOIN_NOTIFICATION_ID = 4243
+        private const val MANUAL_REJOIN_NOTIFY_INTERVAL_MS = 5 * 60 * 1000L
         private const val NOTIFICATION_ID = 2026
         private const val ALERT_NOTIFICATION_ID = 2027
         private const val WIDGET_LIVE_REFRESH_MS = 3_000L

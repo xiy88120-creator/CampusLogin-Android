@@ -1238,9 +1238,16 @@ class CampusLoginEngine(context: Context) {
         return try {
             val stream = conn.inputStream ?: return ""
             BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).use { reader ->
+                // 一次 read(buf) 只保证“至少一个字符”，分块传输时经常只拿到几十字节，
+                // 后面真正的登录表单/跳转链接就扫不到，会误判成“已在线”。
                 val buf = CharArray(maxChars)
-                val count = reader.read(buf)
-                if (count > 0) String(buf, 0, count) else ""
+                var total = 0
+                while (total < maxChars) {
+                    val read = reader.read(buf, total, maxChars - total)
+                    if (read <= 0) break
+                    total += read
+                }
+                if (total > 0) String(buf, 0, total) else ""
             }
         } catch (_: Exception) {
             ""

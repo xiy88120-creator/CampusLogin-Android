@@ -60,16 +60,26 @@ class WifiAutoJobService : JobService() {
 
     companion object {
         private const val JOB_ID_WIFI_AUTO = 202601
+        private const val JOB_ID_WIFI_HEARTBEAT = 202602
+        private const val HEARTBEAT_INTERVAL_MS = 15 * 60 * 1000L
 
         fun schedule(context: Context) {
             val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
             val component = ComponentName(context, WifiAutoJobService::class.java)
-            val jobInfo = JobInfo.Builder(JOB_ID_WIFI_AUTO, component)
+            val onWifi = JobInfo.Builder(JOB_ID_WIFI_AUTO, component)
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
-                .setPersisted(false)
+                .setPersisted(true)
+                .build()
+            // 校园网被系统判成“计费网络”，或者 JobScheduler 在网络切换时把任务丢掉时，
+            // 只靠 NETWORK_TYPE_UNMETERED 就再也唤不醒，补一个 15 分钟周期心跳兜底。
+            val heartbeat = JobInfo.Builder(JOB_ID_WIFI_HEARTBEAT, component)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .setPeriodic(HEARTBEAT_INTERVAL_MS)
+                .setPersisted(true)
                 .build()
             runCatching {
-                scheduler.schedule(jobInfo)
+                scheduler.schedule(onWifi)
+                scheduler.schedule(heartbeat)
             }
         }
 
@@ -77,6 +87,7 @@ class WifiAutoJobService : JobService() {
             val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
             runCatching {
                 scheduler.cancel(JOB_ID_WIFI_AUTO)
+                scheduler.cancel(JOB_ID_WIFI_HEARTBEAT)
             }
         }
     }

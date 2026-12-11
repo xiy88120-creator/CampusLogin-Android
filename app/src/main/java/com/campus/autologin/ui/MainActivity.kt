@@ -110,8 +110,14 @@ class MainActivity : AppCompatActivity() {
     private var hasSsidPermission = false
     private var primaryAction = PrimaryAction.AUTHENTICATE
     private val foregroundRefreshHandler = Handler(Looper.getMainLooper())
+
+    /** 页面是否在前台：onResume 置真、onPause 置假，用来掐掉已排队但还没跑的自循环。 */
+    @Volatile
+    private var isUiForeground = false
+
     private val foregroundRefreshRunnable = object : Runnable {
         override fun run() {
+            if (!isUiForeground) return
             if (!isBusy && currentPage == Page.HOME) {
                 runNetworkCheck(silent = true, triggerAutoLoginIfNeeded = false)
             }
@@ -124,6 +130,7 @@ class MainActivity : AppCompatActivity() {
     private var lastLiveSpeedText: String? = null
     private val liveSpeedRunnable = object : Runnable {
         override fun run() {
+            if (!isUiForeground) return
             sampleLiveSpeed()
             foregroundRefreshHandler.postDelayed(this, LIVE_SPEED_INTERVAL_MS)
         }
@@ -160,6 +167,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        isUiForeground = true
         val latest = credentialStore.loadConfig()
         currentConfig = currentConfig.copy(
             autoGuardEnabled = latest.autoGuardEnabled,
@@ -208,9 +216,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        isUiForeground = false
         foregroundRefreshHandler.removeCallbacks(foregroundRefreshRunnable)
         foregroundRefreshHandler.removeCallbacks(liveSpeedRunnable)
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        isUiForeground = false
+        foregroundRefreshHandler.removeCallbacksAndMessages(null)
+        super.onDestroy()
     }
 
     // ==================== 页面与导航 ====================
@@ -634,7 +649,7 @@ class MainActivity : AppCompatActivity() {
             refreshSavedAccountChips()
             refreshAccountSubtitle()
             CampusWidgetProvider.refreshAllWidgets(this)
-            logStore.append("[配置] 账号与加密密码已更新 (${config.username})。")
+            logStore.append("[配置] 账号与加密密码已更新 (${maskAccount(config.username)})。")
             refreshLogsView()
             showToast("凭据已加密保存")
         }
@@ -785,7 +800,7 @@ class MainActivity : AppCompatActivity() {
             fillAdvancedFields()
             refreshSavedAccountChips()
             refreshAccountSubtitle()
-            logStore.append("[配置] 已导入电脑端 config.json (${imported.username})。")
+            logStore.append("[配置] 已导入电脑端 config.json (${maskAccount(imported.username)})。")
             refreshLogsView()
             showToast(
                 if (hasPass) "导入成功：账号、密码及网关正则已同步"

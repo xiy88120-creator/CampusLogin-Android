@@ -25,6 +25,7 @@ import com.campus.autologin.service.CampusGuardService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
@@ -92,7 +93,17 @@ class CampusWidgetProvider : AppWidgetProvider() {
             sourceTag = "桌面小组件",
             showToast = true
         )
-        if (!delegated) {
+        if (delegated) {
+            // 交给服务后如果服务被系统掐掉（前台启动被拒、进程被杀），小组件会一直停在
+            // “连接中...”，这里补一次延迟回读，最迟 15 秒内把真实状态刷回来。
+            CampusApp.applicationScope.launch {
+                delay(15_000L)
+                runCatching {
+                    syncFromLocalSnapshot(appCtx)
+                    refreshAllWidgets(appCtx)
+                }
+            }
+        } else {
             val pendingResult = goAsync()
             CampusApp.applicationScope.launch {
                 try {

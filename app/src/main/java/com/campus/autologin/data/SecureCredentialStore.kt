@@ -82,9 +82,13 @@ class SecureCredentialStore(context: Context) {
     }
 
     fun saveConfig(config: AppConfig, rememberAccount: Boolean = true) {
-        val cleanUser = config.username.trim()
+        // 界面上读到的账号密码可能被自动填充或用户误清空：为空时保留已保存的那份，
+        // 否则“保存高级设置”这类顺手动作会把密码默默抹掉，后台随即报“缺少凭据”。
+        val existingUser = prefs.getString(KEY_USERNAME, "").orEmpty()
+        val existingEncPassword = prefs.getString(KEY_PASSWORD_ENC, "").orEmpty()
+        val cleanUser = config.username.trim().ifEmpty { existingUser }
         val cleanPass = config.password.trim()
-        val encryptedPassword = if (cleanPass.isNotEmpty()) encrypt(cleanPass) else ""
+        val encryptedPassword = if (cleanPass.isNotEmpty()) encrypt(cleanPass) else existingEncPassword
 
         prefs.edit()
             .putString(KEY_USERNAME, cleanUser)

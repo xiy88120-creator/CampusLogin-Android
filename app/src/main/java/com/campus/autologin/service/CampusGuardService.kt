@@ -383,9 +383,15 @@ class CampusGuardService : Service() {
             return
         }
         val now = System.currentTimeMillis()
-        if (!forceBypassCooldown && ipv4 != null && ipv4 == lastAutoAttemptIp) {
-            if (now - lastFatalFailTimeMs < FATAL_COOLDOWN_MS) return
-            if (now - lastAutoAttemptTimeMs < AUTO_RETRY_COOLDOWN_MS) return
+        if (!forceBypassCooldown) {
+            // 以前只在“IP 与上轮相同”时才判冷却，读不到 IP（ipv4 为空）的网络抖动会直接跳过冷却，
+            // 于是一串 CONNECTIVITY_CHANGE 就能连着发起多轮完整认证。
+            val sameIp = ipv4 != null && ipv4 == lastAutoAttemptIp
+            val ipUnknown = ipv4 == null || lastAutoAttemptIp == null
+            if (sameIp || ipUnknown) {
+                if (now - lastFatalFailTimeMs < FATAL_COOLDOWN_MS) return
+                if (now - lastAutoAttemptTimeMs < AUTO_RETRY_COOLDOWN_MS) return
+            }
         }
 
         delayedHealJob?.cancel()
@@ -851,7 +857,14 @@ class CampusGuardService : Service() {
                 startForeground(NOTIFICATION_ID, notification)
             }
             isForegroundActive = true
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            // 后台被系统禁止启动前台服务时会抛在这里。此时如果继续跑，
+            // 系统 5 秒后会直接抛 RemoteServiceException 把进程干掉，只能优雅退出。
+            isForegroundActive = false
+            runCatching {
+                logStore.append("[服务] 前台服务启动被拒绝：${error.javaClass.simpleName}: ${error.message}")
+            }
+            stopSelf()
         }
     }
 

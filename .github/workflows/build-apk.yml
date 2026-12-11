@@ -114,6 +114,7 @@ jobs:
           name: CampusLogin Android v${{ steps.app_version.outputs.version }}
           body: |
             由 GitHub Actions 自动构建的校园网无感快连安装包（当前构建类型：**${{ steps.app_version.outputs.build_label }}**）。
+            - **v4.4.3 旧会话清理与拒绝原因直译**：预热时先清同 MAC 残留会话；失败原因读 error_description 并翻成可执行建议
             - **v4.4.2 两类未就绪分别调优**：假租约快节奏重协商，网关无响应慢节奏等待；自愈失败时通知一键跳到 Wi-Fi 面板
             - **v4.4.1 自愈细节收敛**：手动模式限制 3 轮、自愈轮只走最快策略、任一租约都可触发一次重新协商、小组件显示自愈进度
             - **v4.4.0 链路自愈**：网关未就绪/假租约时按电脑端脚本节奏反复核验，并主动请求 Wi-Fi 重新协商

@@ -836,7 +836,11 @@ class CampusLoginEngine(context: Context) {
         }
 
         val prewarmCookies = if (method == AuthStrategyMode.SESSION_PREWARM) {
-            prewarmPortalSession(wifi.network, redirectUrl, allowedRegex)
+            val cookies = prewarmPortalSession(wifi.network, redirectUrl, allowedRegex)
+            // 先把这个 MAC 上的旧会话清掉再登录：反复开关 Wi-Fi 后最容易残留旧会话，
+            // 表现就是“怎么点都失败”，而浏览器里手动点一次却能用。
+            clearStalePortalSession(wifi.network, redirectUrl, cookies, allowedRegex, sourceTag)
+            cookies
         } else {
             ""
         }
@@ -904,9 +908,19 @@ class CampusLoginEngine(context: Context) {
                             return LoginResult.Success to verifyLatency
                         }
                     }
-                    val rawReason = errorMatch?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
-                        ?: responseText.trim().take(120).ifEmpty { "服务器返回空响应" }
-                    val friendly = translateGatewayError(rawReason)
+                    val descMatch = ERROR_DESC_REGEX.find(responseText)?.groupValues?.getOrNull(1)
+                        ?.takeIf { it.isNotBlank() }
+                    val codeValue = errorMatch?.groupValues?.getOrNull(1)
+                    val rawReason = listOfNotNull(
+                        descMatch,
+                        codeValue?.let { "error=$it" }
+                    ).joinToString(" | ").ifBlank {
+                        responseText.trim().take(120).ifEmpty { "服务器返回空响应" }
+                    }
+                    var friendly = translateGatewayError(rawReason)
+                    if (needsHardwareMacHint(friendly) && looksLikeRandomMac(config.fallbackMac)) {
+                        friendly += "（本机是随机 MAC，建议把 WLAN 隐私改成「使用设备 MAC」后再试）"
+                    }
                     logStore.append("[$sourceTag] 【失败】$friendly")
                     LoginResult.Failed(friendly) to -1
                 }
@@ -944,6 +958,16 @@ class CampusLoginEngine(context: Context) {
         }
     }
 
+    private fun needsHardwareMacHint(message: String): Boolean =
+        message.contains("MAC") || message.contains("终端") || message.contains("拒绝")
+
+    private fun looksLikeRandomMac(mac: String): Boolean {
+        val value = mac.trim().lowercase()
+        if (value.isEmpty()) return true
+        return value.startsWith("da:") || value.startsWith("02:") ||
+            value.startsWith("00:00:00") || value == "02:00:00:00:00:00"
+    }
+
     private fun isSuccessResponse(responseText: String): Boolean {
         return responseText.contains("\"session\"") ||
             responseText.contains("\"context\"") ||
@@ -966,6 +990,10 @@ class CampusLoginEngine(context: Context) {
             lower.contains("arrear") || lower.contains("balance") || lower.contains("fee") ||
                 raw.contains("欠费") || raw.contains("余额") || raw.contains("停机") ->
                 "校园网账号可能欠费或停机，请检查宽带状态（网关提示：$raw）"
+
+            lower.contains("reject") || raw.contains("109026004") || raw.contains("109020233") ||
+                lower.contains("already online") || lower.contains("user online") || raw.contains("已在线") ->
+                "网关拒绝了本次认证：同账号可能已在电脑或旧设备上线，终端数也有上限。先在旧设备下线再试（网关提示：$raw）"
 
             lower.contains("mac") ->
                 "网关校验 MAC 未通过，请断开重连 Wi-Fi 或在高级设置核对备用 MAC（网关提示：$raw）"
@@ -1286,6 +1314,43 @@ class CampusLoginEngine(context: Context) {
     }
 
     /** 方法二：先 GET 认证页（跟随最多 3 跳且逐跳校验白名单正则）并收集服务端 Set-Cookie 会话凭据 */
+    /** 在门户首页找下线链接并调用一次，清掉同一 MAC 上残留的旧会话。 */
+    private fun clearStalePortalSession(
+        network: Network,
+        startUrl: String,
+        cookies: String,
+        allowedRegex: Regex,
+        sourceTag: String
+    ) {
+        var page: HttpURLConnection? = null
+        try {
+            page = openWifiHttpConnection(network, startUrl, "GET", 1300)
+            page.setRequestProperty("User-Agent", DESKTOP_UA)
+            page.setRequestProperty("Cookie", cookies.ifBlank { "redirect-url=$startUrl" })
+            val html = readSnippet(page, 8192)
+            page.disconnect()
+            page = null
+            if (html.isBlank()) return
+            val logoutUrl = LOGOUT_URL_REGEX.findAll(html)
+                .map { it.value }
+                .firstOrNull { url ->
+                    val host = runCatching { Uri.parse(url).host }.getOrNull().orEmpty()
+                    host.isNotEmpty() && (allowedRegex.matches(host) || isLanOrCgnatHost(host))
+                } ?: return
+            val conn = openWifiHttpConnection(network, logoutUrl, "GET", 1300)
+            try {
+                conn.setRequestProperty("Cookie", cookies)
+                val code = conn.responseCode
+                logStore.append("[$sourceTag] 已请求门户清理同 MAC 旧会话（logout HTTP $code）。")
+            } finally {
+                conn.disconnect()
+            }
+        } catch (_: Exception) {
+        } finally {
+            runCatching { page?.disconnect() }
+        }
+    }
+
     private fun prewarmPortalSession(network: Network, startUrl: String, allowedRegex: Regex): String {
         var url = startUrl
         val cookieMap = linkedMapOf<String, String>()
@@ -1372,6 +1437,8 @@ class CampusLoginEngine(context: Context) {
         private const val SELF_HEAL_RENEW_EVERY = 3
         private const val POST_LOGIN_VERIFY_DELAY_MS = 800L
         private val ERROR_REGEX = Regex(""""error"\s*:\s*"([^"]+)"""")
+        private val ERROR_DESC_REGEX = Regex(""""error_description"\s*:\s*"([^"]*)"""")
+        private val LOGOUT_URL_REGEX = Regex("""https?://[^\s"'<>]*(?:logout|Logout|LOGOUT|disconnect|下线)[^\s"'<>]*""")
         private val META_REFRESH_REGEX = Regex(
             """http-equiv\s*=\s*["']?refresh["']?[^>]*content\s*=\s*["'][^"']*url\s*=\s*([^"'\s>]+)""",
             RegexOption.IGNORE_CASE

@@ -360,12 +360,50 @@ class CampusLoginEngine(context: Context) {
     ): Pair<LoginResult, Int> {
         return try {
             withTimeout(LOGIN_TOTAL_BUDGET_MS) {
-                performLoginLocked(config, sourceTag, maxAttempts, autoMode)
+                var outcome = performLoginLocked(config, sourceTag, maxAttempts, autoMode)
+                var healRound = 0
+                // 对应电脑端脚本的“链路自愈”：网关未就绪/临时租约时不是直接放弃，
+                // 而是隔几秒再看一次 IP，必要时主动请求 Wi-Fi 重新协商 DHCP。
+                while (healRound < SELF_HEAL_MAX_ROUNDS && isNotReady(outcome.first)) {
+                    healRound++
+                    delay(SELF_HEAL_INTERVAL_MS)
+                    val currentIp = wifiResolver.findActiveWifi(150L)?.ipv4 ?: "--"
+                    logStore.append(
+                        "[$sourceTag] 【链路自愈】第 $healRound/$SELF_HEAL_MAX_ROUNDS 次：当前 IP=$currentIp，重新核验认证网关。"
+                    )
+                    if (healRound % SELF_HEAL_RENEW_EVERY == 0 && currentIp.startsWith("192.168.")) {
+                        requestWifiRenew(appContext, sourceTag)
+                    }
+                    outcome = performLoginLocked(config, sourceTag, maxAttempts, autoMode)
+                }
+                outcome
             }
         } catch (_: TimeoutCancellationException) {
             val seconds = LOGIN_TOTAL_BUDGET_MS / 1000
             logStore.append("[$sourceTag] 本轮认证超过 ${seconds}s 仍未完成，已中止并释放排队请求。")
             LoginResult.Failed("本轮认证超过 ${seconds}s 未完成，已自动中止；网络稳定后会自动重试。") to -1
+        }
+    }
+
+    private fun isNotReady(result: LoginResult): Boolean =
+        result is LoginResult.PortalNotReadyBadDhcp || result is LoginResult.PortalNotReady
+
+    /** Android 不能像电脑那样 ipconfig /release /renew，只能请求系统重新协商一次当前 Wi-Fi。 */
+    private fun requestWifiRenew(context: Context, sourceTag: String) {
+        try {
+            val wm = context.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+            if (wm == null) {
+                logStore.append("[$sourceTag] 【链路自愈】系统未提供 Wi-Fi 服务，跳过重连请求。")
+                return
+            }
+            @Suppress("DEPRECATION")
+            val ok = wm.reconnect()
+            logStore.append(
+                if (ok) "[$sourceTag] 【链路自愈】已请求系统重新协商租约（对应电脑端的 renew DHCP）。"
+                else "[$sourceTag] 【链路自愈】系统拒绝了重连请求（Android 10 起限制应用主动重连），继续等待。"
+            )
+        } catch (e: Exception) {
+            logStore.append("[$sourceTag] 【链路自愈】重连请求失败：${e.message ?: e.javaClass.simpleName}")
         }
     }
 
@@ -1299,8 +1337,11 @@ class CampusLoginEngine(context: Context) {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         private const val DEFAULT_MAX_ATTEMPTS = 3
         private const val RETRY_DELAY_MS = 1200L
-        private const val LOGIN_TOTAL_BUDGET_MS = 45_000L
+        private const val LOGIN_TOTAL_BUDGET_MS = 60_000L
         private const val METHOD_SWITCH_BUDGET_MS = 30_000L
+        private const val SELF_HEAL_MAX_ROUNDS = 8
+        private const val SELF_HEAL_INTERVAL_MS = 2_500L
+        private const val SELF_HEAL_RENEW_EVERY = 3
         private const val POST_LOGIN_VERIFY_DELAY_MS = 800L
         private val ERROR_REGEX = Regex(""""error"\s*:\s*"([^"]+)"""")
         private val META_REFRESH_REGEX = Regex(

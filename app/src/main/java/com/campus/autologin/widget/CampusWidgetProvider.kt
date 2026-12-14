@@ -97,8 +97,10 @@ class CampusWidgetProvider : AppWidgetProvider() {
         if (delegated) {
             // 交给服务后如果服务被系统掐掉（前台启动被拒、进程被杀），小组件会一直停在
             // “连接中...”，这里补一次延迟回读，最迟 15 秒内把真实状态刷回来。
+            // 若此时认证/链路自愈仍在进行，则不覆盖正在展示的自愈进度。
             CampusApp.applicationScope.launch {
                 delay(15_000L)
+                if (CampusLoginEngine.isLoginInFlight) return@launch
                 runCatching {
                     syncFromLocalSnapshot(appCtx)
                     refreshAllWidgets(appCtx)

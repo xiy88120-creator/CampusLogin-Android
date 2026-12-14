@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 午夜深海蓝基底 -->
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="315"
+                android:centerColor="#0B1326"
+                android:endColor="#111028"
+                android:startColor="#081020"
+                android:type="linear" />
+        </shape>
+    </item>
+    <!-- 左上皇家蓝极光光斑 -->
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:centerX="0.15"
+                android:centerY="0.08"
+                android:endColor="#001D4ED8"
+                android:gradientRadius="68%p"
+                android:startColor="#8C1D4ED8"
+                android:type="radial" />
+        </shape>
+    </item>
+    <!-- 右中极光青光斑 -->
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:centerX="0.92"
+                android:centerY="0.36"
+                android:endColor="#000891B2"
+                android:gradientRadius="62%p"
+                android:startColor="#720891B2"
+                android:type="radial" />
+        </shape>
+    </item>
+    <!-- 左下紫罗兰暗光斑 -->
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:centerX="0.24"
+                android:centerY="0.92"
+                android:endColor="#006D28D9"
+                android:gradientRadius="65%p"
+                android:startColor="#666D28D9"
+                android:type="radial" />
+        </shape>
+    </item>
+</layer-list>

@@ -998,32 +998,14 @@ class CampusLoginEngine(context: Context) {
         }
     }
 
-    /** 门户地址一般自带 AC/NAS/MAC 参数或 /web 路径。 */
-    private fun looksLikePortalUrl(url: String?): Boolean {
-        if (url.isNullOrBlank()) return false
-        val lower = url.lowercase()
-        return lower.contains("wlanacname") || lower.contains("usermac") ||
-            lower.contains("wlanuserip") || lower.contains("/web") || lower.contains("nasip")
-    }
+    private fun looksLikePortalUrl(url: String?): Boolean = Companion.looksLikePortalUrl(url)
 
-    /** 正文里出现这些字段，说明这是门禁登录页而不是真正的联网成功。 */
-    private fun looksLikePortalPage(body: String): Boolean {
-        if (body.isBlank()) return false
-        val lower = body.lowercase()
-        val markers = listOf("web-auth-user", "web-auth-password", "wlanacname", "usermac", "wlanuserip")
-        if (markers.any { lower.contains(it) }) return true
-        return lower.contains("<form") && (lower.contains("password") || lower.contains("登录"))
-    }
+    private fun looksLikePortalPage(body: String): Boolean = Companion.looksLikePortalPage(body)
 
     private fun needsHardwareMacHint(message: String): Boolean =
         message.contains("MAC") || message.contains("终端") || message.contains("拒绝")
 
-    private fun looksLikeRandomMac(mac: String): Boolean {
-        val value = mac.trim().lowercase()
-        if (value.isEmpty()) return true
-        return value.startsWith("da:") || value.startsWith("02:") ||
-            value.startsWith("00:00:00") || value == "02:00:00:00:00:00"
-    }
+    private fun looksLikeRandomMac(mac: String): Boolean = Companion.looksLikeRandomMac(mac)
 
     private fun isSuccessResponse(responseText: String): Boolean {
         return responseText.contains("\"session\"") ||
@@ -1033,34 +1015,7 @@ class CampusLoginEngine(context: Context) {
             responseText.contains("\"success\": true")
     }
 
-    private fun translateGatewayError(raw: String): String {
-        val lower = raw.lowercase()
-        return when {
-            lower.contains("limit") || lower.contains("max") || lower.contains("online") ||
-                raw.contains("超限") || raw.contains("在线数") || raw.contains("终端数") ->
-                "同时在线设备数已满，请先下线一台旧设备后再试（网关提示：$raw）"
-
-            lower.contains("password") || lower.contains("passwd") || lower.contains("auth fail") ||
-                lower.contains("invalid") || raw.contains("密码") || raw.contains("认证失败") ->
-                "账号或密码有误，请核对后重新保存（网关提示：$raw）"
-
-            lower.contains("arrear") || lower.contains("balance") || lower.contains("fee") ||
-                raw.contains("欠费") || raw.contains("余额") || raw.contains("停机") ->
-                "校园网账号可能欠费或停机，请检查宽带状态（网关提示：$raw）"
-
-            lower.contains("reject") || raw.contains("109026004") || raw.contains("109020233") ||
-                lower.contains("already online") || lower.contains("user online") || raw.contains("已在线") ->
-                "网关拒绝了本次认证：同账号可能已在电脑或旧设备上线，终端数也有上限。先在旧设备下线再试（网关提示：$raw）"
-
-            lower.contains("mac") ->
-                "网关校验 MAC 未通过，请断开重连 Wi-Fi 或在高级设置核对备用 MAC（网关提示：$raw）"
-
-            lower.contains("time") || raw.contains("时段") || raw.contains("禁网") ->
-                "当前可能处于校园网断网时段（网关提示：$raw）"
-
-            else -> "认证失败：$raw"
-        }
-    }
+    private fun translateGatewayError(raw: String): String = Companion.translateGatewayError(raw)
 
     private fun compileAllowedRegex(pattern: String): Regex {
         return try {
@@ -1459,7 +1414,9 @@ class CampusLoginEngine(context: Context) {
                     val nextUri = Uri.parse(nextUrl)
                     val nextHost = nextUri.host.orEmpty()
                     val nextScheme = nextUri.scheme?.lowercase().orEmpty()
-                    if (nextScheme !in setOf("http", "https") || !allowedRegex.matches(nextHost)) {
+                    val nextTrusted = allowedRegex.matches(nextHost) ||
+                        (isLanOrCgnatHost(nextHost) && looksLikePortalUrl(nextUrl))
+                    if (nextScheme !in setOf("http", "https") || !nextTrusted) {
                         return cookieMap.entries.joinToString("; ") { "${it.key}=${it.value}" }
                     }
                     url = nextUrl
@@ -1511,6 +1468,62 @@ class CampusLoginEngine(context: Context) {
 
         val isLoginInFlight: Boolean
             get() = sLoginInFlight
+
+        /** 门户地址一般自带 AC/NAS/MAC 参数或 /web 路径。 */
+        internal fun looksLikePortalUrl(url: String?): Boolean {
+            if (url.isNullOrBlank()) return false
+            val lower = url.lowercase()
+            return lower.contains("wlanacname") || lower.contains("usermac") ||
+                lower.contains("wlanuserip") || lower.contains("/web") || lower.contains("nasip")
+        }
+
+        /** 正文里出现这些字段，说明这是门禁登录页而不是真正的联网成功。 */
+        internal fun looksLikePortalPage(body: String): Boolean {
+            if (body.isBlank()) return false
+            val lower = body.lowercase()
+            val markers = listOf("web-auth-user", "web-auth-password", "wlanacname", "usermac", "wlanuserip")
+            if (markers.any { lower.contains(it) }) return true
+            return lower.contains("<form") && (lower.contains("password") || lower.contains("登录"))
+        }
+
+        /** 按 IEEE 802 本地管理位（首字节 bit1 = 1）识别全部 Android 随机 MAC。 */
+        internal fun looksLikeRandomMac(mac: String): Boolean {
+            val value = mac.trim().lowercase()
+            if (value.isEmpty() || value.startsWith("00:00:00")) return true
+            val firstOctet = value.substringBefore(':').substringBefore('-')
+                .takeIf { it.length == 2 }
+                ?.toIntOrNull(16) ?: return false
+            return (firstOctet and 0x02) != 0
+        }
+
+        internal fun translateGatewayError(raw: String): String {
+            val lower = raw.lowercase()
+            return when {
+                lower.contains("limit") || lower.contains("max") || lower.contains("online") ||
+                    raw.contains("超限") || raw.contains("在线数") || raw.contains("终端数") ->
+                    "同时在线设备数已满，请先下线一台旧设备后再试（网关提示：$raw）"
+
+                lower.contains("password") || lower.contains("passwd") || lower.contains("auth fail") ||
+                    lower.contains("invalid") || raw.contains("密码") || raw.contains("认证失败") ->
+                    "账号或密码有误，请核对后重新保存（网关提示：$raw）"
+
+                lower.contains("arrear") || lower.contains("balance") || lower.contains("fee") ||
+                    raw.contains("欠费") || raw.contains("余额") || raw.contains("停机") ->
+                    "校园网账号可能欠费或停机，请检查宽带状态（网关提示：$raw）"
+
+                lower.contains("reject") || raw.contains("109026004") || raw.contains("109020233") ||
+                    lower.contains("already online") || lower.contains("user online") || raw.contains("已在线") ->
+                    "网关拒绝了本次认证：同账号可能已在电脑或旧设备上线，终端数也有上限。先在旧设备下线再试（网关提示：$raw）"
+
+                lower.contains("mac") ->
+                    "网关校验 MAC 未通过，请断开重连 Wi-Fi 或在高级设置核对备用 MAC（网关提示：$raw）"
+
+                lower.contains("time") || raw.contains("时段") || raw.contains("禁网") ->
+                    "当前可能处于校园网断网时段（网关提示：$raw）"
+
+                else -> "认证失败：$raw"
+            }
+        }
         private const val DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         private const val DEFAULT_MAX_ATTEMPTS = 3

@@ -1,22 +1,36 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="brand_primary">#64B5F6</color>
-    <color name="brand_on_primary">#0B2545</color>
-    <color name="surface_bg">#10141C</color>
-    <color name="card_bg">#1A202C</color>
-    <color name="text_primary">#EEF2F8</color>
-    <color name="text_secondary">#A0AEC0</color>
-    <color name="log_bg">#121721</color>
+    <color name="brand_primary">#4DA3FF</color>
+    <color name="brand_on_primary">#FFFFFF</color>
+    <color name="surface_bg">#0A1020</color>
+    <color name="card_bg">#26FFFFFF</color>
+    <color name="text_primary">#F8FAFC</color>
+    <color name="text_secondary">#CBD5E1</color>
+    <color name="log_bg">#18FFFFFF</color>
 
-    <color name="status_online_bg">#153824</color>
-    <color name="status_online_fg">#81C995</color>
-    <color name="status_pending_bg">#3D2E0A</color>
-    <color name="status_pending_fg">#FDD663</color>
-    <color name="status_error_bg">#3E1A1A</color>
-    <color name="status_error_fg">#F28B82</color>
-    <color name="status_neutral_bg">#252D3D</color>
-    <color name="status_neutral_fg">#CBD5E1</color>
+    <color name="status_online_bg">#2E34D399</color>
+    <color name="status_online_fg">#34D399</color>
+    <color name="status_pending_bg">#2EFBBF24</color>
+    <color name="status_pending_fg">#FBBF24</color>
+    <color name="status_error_bg">#2EF87171</color>
+    <color name="status_error_fg">#F87171</color>
+    <color name="status_neutral_bg">#24CBD5E1</color>
+    <color name="status_neutral_fg">#E2E8F0</color>
 
     <color name="widget_icon_off_bg">#2A3242</color>
-    <color name="widget_icon_off_fg">#6E788C</color>
+    <color name="widget_icon_off_fg">#94A3B8</color>
+
+    <!-- Liquid Glass tokens (Dark / Midnight Crystal) -->
+    <color name="glass_card_start">#28FFFFFF</color>
+    <color name="glass_card_end">#12FFFFFF</color>
+    <color name="glass_hero_start">#33FFFFFF</color>
+    <color name="glass_hero_end">#17FFFFFF</color>
+    <color name="glass_stroke">#42FFFFFF</color>
+    <color name="glass_inner_bg">#18FFFFFF</color>
+    <color name="glass_inner_stroke">#26FFFFFF</color>
+    <color name="glass_divider">#1AFFFFFF</color>
+    <color name="glass_orb_start">#4834D399</color>
+    <color name="glass_orb_end">#383B82F6</color>
+    <color name="glass_orb_stroke">#52FFFFFF</color>
+    <color name="glass_radio_bg">#334DA3FF</color>
 </resources>

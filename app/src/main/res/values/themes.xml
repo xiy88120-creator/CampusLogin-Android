@@ -3,7 +3,9 @@
     <style name="Theme.CampusLogin" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/brand_primary</item>
         <item name="colorOnPrimary">@color/brand_on_primary</item>
-        <item name="android:windowBackground">@color/surface_bg</item>
+        <item name="android:windowBackground">@drawable/bg_liquid_backdrop</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 
     <!-- 零灰底蒙层、零动画的隐形透明窗口主题：杜绝系统过渡灰屏弹窗 -->

@@ -248,6 +248,7 @@ class MainActivity : AppCompatActivity() {
     private fun setupNavigation() {
         binding.navAccount.setOnClickListener { showPage(Page.ACCOUNT) }
         binding.navTools.setOnClickListener { showPage(Page.TOOLS) }
+        binding.tvHomeGuardPill.setOnClickListener { showPage(Page.TOOLS) }
         binding.btnBackAccount.setOnClickListener { showPage(Page.HOME) }
         binding.btnBackTools.setOnClickListener { showPage(Page.HOME) }
         binding.btnBackAdvanced.setOnClickListener { showPage(Page.ACCOUNT) }
@@ -328,6 +329,10 @@ class MainActivity : AppCompatActivity() {
             binding.tvGuardState.backgroundTintList =
                 ColorStateList.valueOf(ContextCompat.getColor(this, R.color.status_online_bg))
             binding.tvGuardState.setTextColor(ContextCompat.getColor(this, R.color.status_online_fg))
+            binding.tvHomeGuardPill.text = getString(R.string.guard_state_on)
+            binding.tvHomeGuardPill.backgroundTintList =
+                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.status_online_bg))
+            binding.tvHomeGuardPill.setTextColor(ContextCompat.getColor(this, R.color.status_online_fg))
             binding.viewGuardDot.backgroundTintList =
                 ColorStateList.valueOf(ContextCompat.getColor(this, R.color.status_online_fg))
             binding.tvGuardSubtitle.text = getString(R.string.guard_subtitle_on)
@@ -341,6 +346,10 @@ class MainActivity : AppCompatActivity() {
             binding.tvGuardState.backgroundTintList =
                 ColorStateList.valueOf(ContextCompat.getColor(this, R.color.status_neutral_bg))
             binding.tvGuardState.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            binding.tvHomeGuardPill.text = getString(R.string.guard_state_off)
+            binding.tvHomeGuardPill.backgroundTintList =
+                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.status_neutral_bg))
+            binding.tvHomeGuardPill.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
             binding.viewGuardDot.backgroundTintList =
                 ColorStateList.valueOf(ContextCompat.getColor(this, R.color.text_secondary))
             binding.tvGuardSubtitle.text = getString(R.string.guard_subtitle_off)
@@ -1262,6 +1271,7 @@ class MainActivity : AppCompatActivity() {
                     refreshLogsView()
                 }
             } catch (error: Throwable) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
                 binding.tvWifiIp.text = "检测异常：${error.message ?: error.javaClass.simpleName}"
             } finally {
                 if (!silent) setBusy(false)
@@ -1329,6 +1339,7 @@ class MainActivity : AppCompatActivity() {
                 refreshLogsView()
                 refreshQualityStats()
             } catch (error: Throwable) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
                 applyStatus(
                     badge = "异常",
                     bgRes = R.color.status_error_bg,
@@ -1351,6 +1362,7 @@ class MainActivity : AppCompatActivity() {
                 refreshLogsView()
                 showToast("全链路体检完成")
             } catch (error: Throwable) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
                 binding.tvDiagResult.text = "体检过程异常：${error.message ?: error.javaClass.simpleName}"
             } finally {
                 setBusy(false)

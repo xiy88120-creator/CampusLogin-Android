@@ -6,6 +6,9 @@ import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
+import com.campus.autologin.core.CampusLoginEngine
+import com.campus.autologin.core.WifiNetworkResolver
+import com.campus.autologin.core.isEffectivelyOnline
 import com.campus.autologin.data.SecureCredentialStore
 import com.campus.autologin.widget.CampusWidgetProvider
 import kotlinx.coroutines.CoroutineScope
@@ -13,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 系统级 JobScheduler Wi-Fi 唤醒兜底：
@@ -34,8 +38,22 @@ class WifiAutoJobService : JobService() {
                 CampusWidgetProvider.refreshAllWidgets(appCtx)
 
                 if (cfg.autoGuardEnabled) {
-                    // ACTION_ENSURE_GUARD 会让守护服务统一检查并认证；这里不再绕过服务单独直连。
-                    CampusGuardService.syncGuardState(appCtx)
+                    // 优先拉起守护服务统一检查并认证；若 Android 12+ 后台限制拒绝拉起前台服务，
+                    // 则在 JobService 自身窗口内轻量补跑一次自动认证作为兜底。
+                    val started = CampusGuardService.syncGuardState(appCtx)
+                    if (!started && cfg.hasCredentials && !cfg.isQuietHoursNow()) {
+                        val snap = WifiNetworkResolver(appCtx).inspectLocalWifiSnapshot()
+                        if (snap.hasWifi && !snap.isEffectivelyOnline(store.loadLastResult())) {
+                            withTimeoutOrNull(10_000L) {
+                                CampusLoginEngine(appCtx).login(
+                                    config = cfg,
+                                    sourceTag = "系统兜底",
+                                    maxAttempts = 1,
+                                    autoMode = true
+                                )
+                            }
+                        }
+                    }
                 }
             } catch (_: Exception) {
             } finally {

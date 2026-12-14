@@ -221,6 +221,8 @@ class CampusGuardService : Service() {
                 lastFatalFailTimeMs = 0L
                 lastAutoAttemptTimeMs = 0L
                 lastAutoAttemptIp = null
+                quietEndJob?.cancel()
+                quietEndJob = null
                 if (isScreenInteractive()) {
                     startScreenTickerIfNeeded()
                 }
@@ -700,7 +702,23 @@ class CampusGuardService : Service() {
         } else {
             // 系统尚未标记 Validated：定期探测是否实际在线或已掉回门禁需自动重连
             if (measureLatency) {
-                val status = engine.inspectNetwork(store.loadConfig())
+                val cfg = store.loadConfig()
+                if (cfg.autoGuardEnabled && isInQuietHours(cfg)) {
+                    scheduleQuietHoursEndCheck(cfg)
+                    if (prev.statusLabel != "免打扰中" || prev.isConnected) {
+                        store.updateLastResult(
+                            statusLabel = "免打扰中",
+                            isConnected = false,
+                            pillText = "已暂停",
+                            badgeStyle = WidgetBadgeStyle.NEUTRAL,
+                            speedText = "自动认证已暂停",
+                            latencyText = "--"
+                        )
+                        CampusWidgetProvider.refreshAllWidgets(applicationContext)
+                    }
+                    return
+                }
+                val status = engine.inspectNetwork(cfg)
                 if (status.isOnline) {
                     store.updateLastResult(
                         statusLabel = "已连接",
@@ -721,7 +739,7 @@ class CampusGuardService : Service() {
                         latencyText = "未放行"
                     )
                     CampusWidgetProvider.refreshAllWidgets(applicationContext)
-                    if (store.loadConfig().autoGuardEnabled) {
+                    if (cfg.autoGuardEnabled) {
                         triggerAutoAuthLocked(wifi.ipv4, forceBypassCooldown = false, tag = "巡检自愈")
                     }
                 }
@@ -960,10 +978,10 @@ class CampusGuardService : Service() {
         const val EXTRA_SHOW_TOAST = "extra_show_toast"
         const val EXTRA_CAPTIVE_PORTAL = "extra_captive_portal"
 
-        fun syncGuardState(context: Context) {
+        fun syncGuardState(context: Context): Boolean {
             val appCtx = context.applicationContext
             val cfg = SecureCredentialStore(appCtx).loadConfig()
-            if (cfg.autoGuardEnabled) {
+            return if (cfg.autoGuardEnabled) {
                 WifiAutoJobService.schedule(appCtx)
                 startActionSafely(appCtx, Intent(appCtx, CampusGuardService::class.java).apply {
                     action = ACTION_ENSURE_GUARD
@@ -973,6 +991,7 @@ class CampusGuardService : Service() {
                 runCatching {
                     appCtx.stopService(Intent(appCtx, CampusGuardService::class.java))
                 }
+                true
             }
         }
 
